@@ -73,7 +73,7 @@ python run_all.py
 ## Links
 
 - Website: [axemere.ai](https://axemere.ai)
-- Docs: [axemere.ai/docs](https://axemere.ai/docs)
+- Docs: [axemere.ai/docs](https://axemere.ai/docs/sdks/python)
 - Issues: [github.com/Axemere-LLC/axemere-python/issues](https://github.com/Axemere-LLC/axemere-python/issues)
 
 ## License

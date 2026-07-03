@@ -43,7 +43,7 @@ if result.metering:
 ## Links
 
 - [Axemere AI Gateway](https://axemere.ai)
-- [Documentation](https://axemere.ai/docs)
+- [Documentation](https://axemere.ai/docs/sdks/python)
 - [GitHub](https://github.com/Axemere-LLC/axemere-python)
 
 ## License

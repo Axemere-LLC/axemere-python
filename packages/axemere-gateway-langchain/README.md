@@ -34,7 +34,7 @@ Works anywhere a LangChain `BaseChatModel` is accepted — chains, agents, LCEL 
 ## Links
 
 - [Axemere AI Gateway](https://axemere.ai)
-- [Documentation](https://axemere.ai/docs)
+- [Documentation](https://axemere.ai/docs/sdks/python)
 - [GitHub](https://github.com/Axemere-LLC/axemere-python)
 
 ## License

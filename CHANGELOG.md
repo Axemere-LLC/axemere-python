@@ -7,6 +7,9 @@ Versioning follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+- READMEs now link to the Python-specific docs page (`/docs/sdks/python`) instead of the generic docs root.
+
 ---
 
 ## [0.1.6] - 2026-06-25
