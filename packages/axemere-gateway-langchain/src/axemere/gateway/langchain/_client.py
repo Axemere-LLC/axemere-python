@@ -20,101 +20,14 @@ from langchain_core.messages import AIMessageChunk
 from langchain_core.outputs import ChatGeneration, ChatGenerationChunk, ChatResult
 from pydantic import Field
 
-from axemere.gateway import AiGatewayConfig
+from axemere.gateway import AiGatewayConfig, PROVIDER_ROUTES
 from axemere.gateway._errors import GatewayError, PolicyDeniedError
 
-# ------------------------------------------------------------------
-# Provider routing table
-#
-# Maps provider name → (target_host, target_path, message_format).
-# message_format controls how LangChain messages are serialised and
-# how the provider response is parsed.
-#
-# "openai"    — OpenAI Chat Completions format. Also used by Mistral
-#               and any other openai_compat provider since the gateway
-#               routes them all identically.
-# "anthropic" — Anthropic Messages format (system prompt split out,
-#               tool_use content blocks, etc.).
-# "gemini"    — Google Gemini generateContent format (contents list
-#               with parts, generationConfig, systemInstruction).
-#
-# target_path may contain {model} as a placeholder. Currently only
-# Gemini uses a model-in-path pattern; it is substituted at call time.
-# ------------------------------------------------------------------
-_PROVIDER_ROUTES: Dict[str, Dict[str, str]] = {
-    "openai": {
-        "target_host": "api.openai.com",
-        "target_path": "/v1/chat/completions",
-        "format": "openai",
-    },
-    "anthropic": {
-        "target_host": "api.anthropic.com",
-        "target_path": "/v1/messages",
-        "format": "anthropic",
-    },
-    "mistral": {
-        "target_host": "api.mistral.ai",
-        "target_path": "/v1/chat/completions",
-        "format": "openai",  # Mistral is OpenAI-compatible
-    },
-    "google": {
-        "target_host": "generativelanguage.googleapis.com",
-        "target_path": "/v1beta/models/{model}:generateContent",
-        "format": "gemini",
-    },
-    # OpenAI-compatible providers — share the openai format and connector.
-    "xai": {
-        "target_host": "api.x.ai",
-        "target_path": "/v1/chat/completions",
-        "format": "openai",
-    },
-    "deepseek": {
-        "target_host": "api.deepseek.com",
-        "target_path": "/v1/chat/completions",
-        "format": "openai",
-    },
-    "groq": {
-        "target_host": "api.groq.com",
-        "target_path": "/openai/v1/chat/completions",
-        "format": "openai",
-    },
-    "together": {
-        "target_host": "api.together.ai",
-        "target_path": "/v1/chat/completions",
-        "format": "openai",
-    },
-    "fireworks": {
-        "target_host": "api.fireworks.ai",
-        "target_path": "/inference/v1/chat/completions",
-        "format": "openai",
-    },
-    "perplexity": {
-        "target_host": "api.perplexity.ai",
-        "target_path": "/chat/completions",
-        "format": "openai",
-    },
-    "openrouter": {
-        "target_host": "openrouter.ai",
-        "target_path": "/api/v1/chat/completions",
-        "format": "openai",
-    },
-    "nvidia-nim": {
-        "target_host": "integrate.api.nvidia.com",
-        "target_path": "/v1/chat/completions",
-        "format": "openai",
-    },
-    "upstage": {
-        "target_host": "api.upstage.ai",
-        "target_path": "/v1/chat/completions",
-        "format": "openai",
-    },
-}
-
-SupportedProvider = Literal[
-    "openai", "anthropic", "mistral", "google",
-    "xai", "deepseek", "groq", "together", "fireworks",
-    "perplexity", "openrouter", "nvidia-nim", "upstage",
-]
+# Provider routing (host/path/format per provider) lives in axemere.gateway
+# as the single source of truth, kept in sync with the MVGC gateway's
+# provider registry. This package only adds message conversion + response
+# parsing on top of that shared table.
+SupportedProvider = Literal[tuple(PROVIDER_ROUTES)]  # type: ignore[valid-type]
 
 
 class ChatAiGateway(BaseChatModel):
@@ -128,8 +41,9 @@ class ChatAiGateway(BaseChatModel):
     Use proxy mode (see proxy.py) as an alternative if you need streaming via
     LangChain's standard provider classes (ChatOpenAI, ChatAnthropic, etc.).
 
-    Supported providers: openai, anthropic, mistral, google, xai, deepseek,
-    groq, together, fireworks, perplexity, openrouter, nvidia-nim, upstage.
+    Supported providers: every provider in ``axemere.gateway.PROVIDER_ROUTES``
+    (the full MVGC gateway registry — OpenAI, Anthropic, Gemini, and all
+    openai_compat providers).
 
     Example::
 
@@ -158,10 +72,10 @@ class ChatAiGateway(BaseChatModel):
 
     def __init__(self, **data: Any) -> None:
         super().__init__(**data)
-        if self.provider not in _PROVIDER_ROUTES:
+        if self.provider not in PROVIDER_ROUTES:
             raise ValueError(
                 f"Unsupported provider {self.provider!r}. "
-                f"Supported: {sorted(_PROVIDER_ROUTES)}"
+                f"Supported: {sorted(PROVIDER_ROUTES)}"
             )
 
     @property
@@ -311,10 +225,10 @@ class ChatAiGateway(BaseChatModel):
         cfg: AiGatewayConfig,
         bound_tools: Optional[List[Dict[str, Any]]] = None,
     ) -> Dict[str, Any]:
-        route = _PROVIDER_ROUTES[self.provider]
+        route = PROVIDER_ROUTES[self.provider]
         fmt = route["format"]
-        target_host = route["target_host"]
-        target_path = route["target_path"].replace("{model}", self.model)
+        target_host = route["host"]
+        target_path = route["path"].replace("{model}", self.model)
 
         if fmt == "openai":
             params: Dict[str, Any] = {
@@ -361,7 +275,7 @@ class ChatAiGateway(BaseChatModel):
             "workload_id": self._effective_workload_id(cfg),
             "ingress_mode": "explicit_action_request",
             "action": {
-                "type": "llm_chat",
+                "type": "ai.infer",
                 "method": "POST",
                 "target_host": target_host,
                 "target_path": target_path,
@@ -543,7 +457,7 @@ class ChatAiGateway(BaseChatModel):
                 f"Upstream {self.provider} returned HTTP {upstream_status}: {error_msg}"
             )
 
-        fmt = _PROVIDER_ROUTES[self.provider]["format"]
+        fmt = PROVIDER_ROUTES[self.provider]["format"]
         ai_message = self._parse_response(fmt, body)
 
         generation_info = {
@@ -595,7 +509,7 @@ class ChatAiGateway(BaseChatModel):
         long-running completions.
         """
         cfg = self._get_config()
-        fmt = _PROVIDER_ROUTES[self.provider]["format"]
+        fmt = PROVIDER_ROUTES[self.provider]["format"]
 
         bound_tools: Optional[List[Dict[str, Any]]] = kwargs.get("tools") or self._bound_tools
         action_request = self._build_action_request(messages, cfg, bound_tools)
@@ -701,7 +615,7 @@ class ChatAiGateway(BaseChatModel):
         Tools are converted to the provider-specific wire format and included
         in every subsequent _generate() call.
         """
-        fmt = _PROVIDER_ROUTES[self.provider]["format"]
+        fmt = PROVIDER_ROUTES[self.provider]["format"]
         formatted: List[Dict[str, Any]] = []
         for tool in tools:
             if isinstance(tool, dict):

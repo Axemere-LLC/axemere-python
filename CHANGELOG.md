@@ -8,6 +8,21 @@ Versioning follows [Semantic Versioning](https://semver.org/).
 ## [Unreleased]
 
 ### Fixed
+- Requests to `minimax`, `cohere`, and `together` no longer fail with a policy denial — their upstream hosts were incorrect (`api.minimax.chat` → `api.minimax.io`, `api.cohere.ai` → `api.cohere.com`, `api.together.xyz` → `api.together.ai`).
+- Requests to `cohere`, `groq`, `fireworks`, `openrouter`, `perplexity`, and `zhipu` no longer 404 — each provider now routes to its correct API path instead of the generic OpenAI-compatible path.
+- The `bedrock` provider now points at the correct region-scoped host (`bedrock-runtime.us-east-1.amazonaws.com`).
+- An unrecognized `provider` now raises `GatewayError` instead of silently guessing a host that the gateway would reject.
+
+### Added
+- Support for three previously-missing providers: `qwen`, `bytedance`, `stepfun`.
+- `execute()`, `execute_sync()`, `stream()`, and `stream_sync()` accept an optional `target_host` override, letting callers point a request at a specific host — required for `azure_openai`, which has no default host.
+- `PROVIDER_ROUTES` is now part of the public API (`from axemere.gateway import PROVIDER_ROUTES`).
+
+---
+
+## [0.1.7] - 2026-07-03
+
+### Fixed
 - READMEs now link to the Python-specific docs page (`/docs/sdks/python`) instead of the generic docs root.
 
 ---
@@ -36,6 +51,7 @@ Versioning follows [Semantic Versioning](https://semver.org/).
 - Support for 20+ providers via proxy mode: openai, anthropic, gemini, cohere, mistral, groq, deepseek, together, fireworks, perplexity, openrouter, xai, nvidia-nim, upstage, moonshot, minimax, zhipu, and more.
 - All five packages carry `py.typed` markers for full type-checker visibility.
 
-[Unreleased]: https://github.com/Axemere-LLC/axemere-python/compare/v0.1.6...HEAD
+[Unreleased]: https://github.com/Axemere-LLC/axemere-python/compare/v0.1.7...HEAD
+[0.1.7]: https://github.com/Axemere-LLC/axemere-python/compare/v0.1.6...v0.1.7
 [0.1.6]: https://github.com/Axemere-LLC/axemere-python/compare/v0.1.5...v0.1.6
 [0.1.5]: https://github.com/Axemere-LLC/axemere-python/releases/tag/v0.1.5

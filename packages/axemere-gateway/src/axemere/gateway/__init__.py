@@ -10,7 +10,7 @@ from axemere.gateway._errors import (
     QuotaExceededError,
     GatewayTimeoutError,
 )
-from axemere.gateway._client import AiGatewayClient
+from axemere.gateway._client import AiGatewayClient, PROVIDER_ROUTES, ProviderRoute
 from axemere.gateway._types import (
     ExecuteResponse,
     Metering,
@@ -22,6 +22,8 @@ __version__ = "0.1.0"
 __all__ = [
     "AiGatewayConfig",
     "AiGatewayClient",
+    "PROVIDER_ROUTES",
+    "ProviderRoute",
     "AiGatewayHttpClient",
     "AsyncAiGatewayHttpClient",
     "ai_gateway_headers",

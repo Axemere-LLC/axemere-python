@@ -189,24 +189,145 @@ def test_execute_sync_success_returns_content():
 
 
 # ---------------------------------------------------------------------------
-# Provider host routing
+# Provider routing table
+#
+# Host/path values must match the MVGC gateway's provider registry
+# (internal/types/provider_registry.go Hosts[0]) and openai_compat profiles
+# exactly, or requests either get denied by auto-policy (wrong host) or 404
+# upstream (wrong path).
 # ---------------------------------------------------------------------------
 
+# provider -> (host, path, format)
+_EXPECTED_ROUTES = {
+    "openai": ("api.openai.com", "/v1/chat/completions", "openai"),
+    "anthropic": ("api.anthropic.com", "/v1/messages", "anthropic"),
+    "gemini": ("generativelanguage.googleapis.com", "/v1beta/models/{model}:generateContent", "gemini"),
+    "google": ("generativelanguage.googleapis.com", "/v1beta/models/{model}:generateContent", "gemini"),
+    "cohere": ("api.cohere.com", "/v2/chat", "openai"),
+    "deepseek": ("api.deepseek.com", "/v1/chat/completions", "openai"),
+    "mistral": ("api.mistral.ai", "/v1/chat/completions", "openai"),
+    "perplexity": ("api.perplexity.ai", "/chat/completions", "openai"),
+    "xai": ("api.x.ai", "/v1/chat/completions", "openai"),
+    "groq": ("api.groq.com", "/openai/v1/chat/completions", "openai"),
+    "together": ("api.together.ai", "/v1/chat/completions", "openai"),
+    "fireworks": ("api.fireworks.ai", "/inference/v1/chat/completions", "openai"),
+    "openrouter": ("openrouter.ai", "/api/v1/chat/completions", "openai"),
+    "nvidia-nim": ("integrate.api.nvidia.com", "/v1/chat/completions", "openai"),
+    "upstage": ("api.upstage.ai", "/v1/chat/completions", "openai"),
+    "qwen": ("dashscope-intl.aliyuncs.com", "/v1/chat/completions", "openai"),
+    "moonshot": ("api.moonshot.ai", "/v1/chat/completions", "openai"),
+    "minimax": ("api.minimax.io", "/v1/chat/completions", "openai"),
+    "bytedance": ("ark.cn-beijing.volces.com", "/api/v3/chat/completions", "openai"),
+    "stepfun": ("api.stepfun.com", "/v1/chat/completions", "openai"),
+    "zhipu": ("api.z.ai", "/api/paas/v4/chat/completions", "openai"),
+    "bedrock": ("bedrock-runtime.us-east-1.amazonaws.com", "", "openai"),
+    "vertex": ("us-central1-aiplatform.googleapis.com", "", "openai"),
+    "azure_openai": ("", "/v1/chat/completions", "openai"),
+}
 
-def test_provider_hosts_correct_for_non_standard_providers():
-    """Providers that don't follow the api.{name}.com pattern must have explicit entries."""
-    from axemere.gateway._client import _PROVIDER_HOSTS
 
-    cases = {
-        "nvidia-nim": "integrate.api.nvidia.com",
-        "openrouter": "openrouter.ai",
-        "upstage": "api.upstage.ai",
-        "moonshot": "api.moonshot.ai",
-        "minimax": "api.minimax.chat",
-        "zhipu": "api.z.ai",
-    }
-    for provider, expected_host in cases.items():
-        assert _PROVIDER_HOSTS.get(provider) == expected_host, (
-            f"provider {provider!r}: expected host {expected_host!r}, "
-            f"got {_PROVIDER_HOSTS.get(provider)!r}"
+def test_provider_routes_cover_full_registry():
+    from axemere.gateway import PROVIDER_ROUTES
+
+    assert set(PROVIDER_ROUTES) == set(_EXPECTED_ROUTES)
+    for provider, (host, path, fmt) in _EXPECTED_ROUTES.items():
+        route = PROVIDER_ROUTES[provider]
+        assert route["host"] == host, f"{provider}: expected host {host!r}, got {route['host']!r}"
+        assert route["path"] == path, f"{provider}: expected path {path!r}, got {route['path']!r}"
+        assert route["format"] == fmt, f"{provider}: expected format {fmt!r}, got {route['format']!r}"
+
+
+@pytest.mark.parametrize(
+    "provider",
+    [
+        # Previously wrong: Python core derived the path from a body-format
+        # branch, so every non-anthropic/gemini provider got the OpenAI path
+        # regardless of what it actually expects.
+        "cohere",
+        "groq",
+        "fireworks",
+        "openrouter",
+        "perplexity",
+        "zhipu",
+        # Previously wrong host (api.minimax.chat) and path
+        # (/v1/text/chatcompletion_v2 in Node/Go; here it inherited the
+        # generic OpenAI path but the wrong host).
+        "minimax",
+    ],
+)
+def test_build_payload_uses_correct_path_for_previously_broken_providers(provider):
+    client = AiGatewayClient(AiGatewayConfig(gateway_url="http://gw", gateway_token="t"))
+    payload = client._build_payload(
+        provider=provider,
+        model="some-model",
+        messages=[{"role": "user", "content": "hi"}],
+        max_tokens=256,
+        temperature=None,
+        system=None,
+        target_host=None,
+        extra_params={},
+    )
+    expected_host, expected_path, _ = _EXPECTED_ROUTES[provider]
+    assert payload["action"]["target_host"] == expected_host
+    assert payload["action"]["target_path"] == expected_path
+
+
+def test_build_payload_raises_on_unknown_provider():
+    client = AiGatewayClient(AiGatewayConfig(gateway_url="http://gw", gateway_token="t"))
+    with pytest.raises(GatewayError, match="unknown provider"):
+        client._build_payload(
+            provider="not-a-real-provider",
+            model="m",
+            messages=[{"role": "user", "content": "hi"}],
+            max_tokens=256,
+            temperature=None,
+            system=None,
+            target_host=None,
+            extra_params={},
         )
+
+
+def test_build_payload_azure_openai_requires_target_host():
+    client = AiGatewayClient(AiGatewayConfig(gateway_url="http://gw", gateway_token="t"))
+    with pytest.raises(GatewayError, match="target_host"):
+        client._build_payload(
+            provider="azure_openai",
+            model="m",
+            messages=[{"role": "user", "content": "hi"}],
+            max_tokens=256,
+            temperature=None,
+            system=None,
+            target_host=None,
+            extra_params={},
+        )
+
+
+def test_build_payload_target_host_override():
+    client = AiGatewayClient(AiGatewayConfig(gateway_url="http://gw", gateway_token="t"))
+    payload = client._build_payload(
+        provider="azure_openai",
+        model="gpt-4o",
+        messages=[{"role": "user", "content": "hi"}],
+        max_tokens=256,
+        temperature=None,
+        system=None,
+        target_host="my-resource.openai.azure.com",
+        extra_params={},
+    )
+    assert payload["action"]["target_host"] == "my-resource.openai.azure.com"
+    assert payload["action"]["target_path"] == "/v1/chat/completions"
+
+
+def test_build_payload_sends_ai_infer_action_type():
+    client = AiGatewayClient(AiGatewayConfig(gateway_url="http://gw", gateway_token="t"))
+    payload = client._build_payload(
+        provider="openai",
+        model="gpt-4o-mini",
+        messages=[{"role": "user", "content": "hi"}],
+        max_tokens=256,
+        temperature=None,
+        system=None,
+        target_host=None,
+        extra_params={},
+    )
+    assert payload["action"]["type"] == "ai.infer"

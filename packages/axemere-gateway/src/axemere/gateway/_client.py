@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import uuid
-from typing import Any, AsyncIterator, Dict, List, Optional
+from typing import Any, AsyncIterator, Dict, List, Optional, TypedDict
 
 import httpx
 
@@ -23,32 +23,90 @@ from axemere.gateway._types import (
     StreamChunk,
 )
 
-# Canonical upstream hostname per provider
-_PROVIDER_HOSTS: Dict[str, str] = {
-    "openai": "api.openai.com",
-    "anthropic": "api.anthropic.com",
-    "google": "generativelanguage.googleapis.com",
-    "gemini": "generativelanguage.googleapis.com",
-    "cohere": "api.cohere.ai",
-    "mistral": "api.mistral.ai",
-    "groq": "api.groq.com",
-    "together": "api.together.xyz",
-    "fireworks": "api.fireworks.ai",
-    "perplexity": "api.perplexity.ai",
-    "deepseek": "api.deepseek.com",
-    "xai": "api.x.ai",
-    "openrouter": "openrouter.ai",
-    "nvidia-nim": "integrate.api.nvidia.com",
-    "upstage": "api.upstage.ai",
-    "moonshot": "api.moonshot.ai",
-    "minimax": "api.minimax.chat",
-    "zhipu": "api.z.ai",
-    "azure": "openai.azure.com",
-    "azure_openai": "openai.azure.com",
-    "bedrock": "bedrock.us-east-1.amazonaws.com",
-    "vertex": "us-central1-aiplatform.googleapis.com",
-    "replicate": "api.replicate.com",
-    "huggingface": "api-inference.huggingface.co",
+# ------------------------------------------------------------------
+# Provider routing table
+#
+# Maps provider name -> {host, path, format}. Kept in sync with the MVGC
+# gateway's provider registry (internal/types/provider_registry.go) and
+# openai_compat profiles (internal/connectors/openai_compat/profiles.go).
+# This is the single source of truth for routing across the SDK; the
+# LangChain package imports PROVIDER_ROUTES rather than keeping its own copy.
+#
+# "format" controls how the request body and response are shaped:
+#   "openai"    - OpenAI Chat Completions format. Used by every
+#                 openai_compat provider too, since the gateway routes
+#                 them all identically.
+#   "anthropic" - Anthropic Messages format (system prompt split out).
+#   "gemini"    - Google Gemini generateContent format.
+#
+# "path" may contain {model} as a placeholder, substituted at call time.
+# bedrock/vertex derive routing server-side from the credential and never
+# read target_path; their host exists only to satisfy gateway policy.
+# azure_openai has no static host - callers must supply target_host.
+# ------------------------------------------------------------------
+class ProviderRoute(TypedDict):
+    host: str
+    path: str
+    format: str
+
+
+PROVIDER_ROUTES: Dict[str, ProviderRoute] = {
+    "openai": {"host": "api.openai.com", "path": "/v1/chat/completions", "format": "openai"},
+    "anthropic": {"host": "api.anthropic.com", "path": "/v1/messages", "format": "anthropic"},
+    "gemini": {
+        "host": "generativelanguage.googleapis.com",
+        "path": "/v1beta/models/{model}:generateContent",
+        "format": "gemini",
+    },
+    "google": {
+        "host": "generativelanguage.googleapis.com",
+        "path": "/v1beta/models/{model}:generateContent",
+        "format": "gemini",
+    },
+    "cohere": {"host": "api.cohere.com", "path": "/v2/chat", "format": "openai"},
+    "deepseek": {"host": "api.deepseek.com", "path": "/v1/chat/completions", "format": "openai"},
+    "mistral": {"host": "api.mistral.ai", "path": "/v1/chat/completions", "format": "openai"},
+    "perplexity": {"host": "api.perplexity.ai", "path": "/chat/completions", "format": "openai"},
+    "xai": {"host": "api.x.ai", "path": "/v1/chat/completions", "format": "openai"},
+    "groq": {"host": "api.groq.com", "path": "/openai/v1/chat/completions", "format": "openai"},
+    "together": {"host": "api.together.ai", "path": "/v1/chat/completions", "format": "openai"},
+    "fireworks": {
+        "host": "api.fireworks.ai",
+        "path": "/inference/v1/chat/completions",
+        "format": "openai",
+    },
+    "openrouter": {"host": "openrouter.ai", "path": "/api/v1/chat/completions", "format": "openai"},
+    "nvidia-nim": {
+        "host": "integrate.api.nvidia.com",
+        "path": "/v1/chat/completions",
+        "format": "openai",
+    },
+    "upstage": {"host": "api.upstage.ai", "path": "/v1/chat/completions", "format": "openai"},
+    "qwen": {
+        "host": "dashscope-intl.aliyuncs.com",
+        "path": "/v1/chat/completions",
+        "format": "openai",
+    },
+    "moonshot": {"host": "api.moonshot.ai", "path": "/v1/chat/completions", "format": "openai"},
+    "minimax": {"host": "api.minimax.io", "path": "/v1/chat/completions", "format": "openai"},
+    "bytedance": {
+        "host": "ark.cn-beijing.volces.com",
+        "path": "/api/v3/chat/completions",
+        "format": "openai",
+    },
+    "stepfun": {"host": "api.stepfun.com", "path": "/v1/chat/completions", "format": "openai"},
+    "zhipu": {"host": "api.z.ai", "path": "/api/paas/v4/chat/completions", "format": "openai"},
+    "bedrock": {
+        "host": "bedrock-runtime.us-east-1.amazonaws.com",
+        "path": "",
+        "format": "openai",
+    },
+    "vertex": {
+        "host": "us-central1-aiplatform.googleapis.com",
+        "path": "",
+        "format": "openai",
+    },
+    "azure_openai": {"host": "", "path": "/v1/chat/completions", "format": "openai"},
 }
 
 
@@ -86,6 +144,7 @@ class AiGatewayClient:
         max_tokens: int = 1024,
         temperature: Optional[float] = None,
         system: Optional[str] = None,
+        target_host: Optional[str] = None,
         **extra_params: Any,
     ) -> ExecuteResponse:
         """Send a chat completion request through the gateway.
@@ -98,6 +157,8 @@ class AiGatewayClient:
             max_tokens: Maximum tokens to generate.
             temperature: Sampling temperature. Omitted if ``None``.
             system: System prompt (extracted automatically for Anthropic).
+            target_host: Overrides the routing table's host. Required for
+                ``azure_openai``, which has no static host.
             **extra_params: Additional parameters forwarded to the provider.
 
         Returns:
@@ -117,6 +178,7 @@ class AiGatewayClient:
             max_tokens=max_tokens,
             temperature=temperature,
             system=system,
+            target_host=target_host,
             extra_params=extra_params,
         )
         headers = self._build_headers()
@@ -141,6 +203,7 @@ class AiGatewayClient:
         max_tokens: int = 1024,
         temperature: Optional[float] = None,
         system: Optional[str] = None,
+        target_host: Optional[str] = None,
         **extra_params: Any,
     ) -> AsyncIterator[StreamChunk]:
         """Stream a chat completion from the gateway (SSE).
@@ -155,6 +218,7 @@ class AiGatewayClient:
             max_tokens=max_tokens,
             temperature=temperature,
             system=system,
+            target_host=target_host,
             extra_params={**extra_params, "stream": True},
         )
         headers = self._build_headers()
@@ -232,6 +296,7 @@ class AiGatewayClient:
         max_tokens: int = 1024,
         temperature: Optional[float] = None,
         system: Optional[str] = None,
+        target_host: Optional[str] = None,
         **extra_params: Any,
     ) -> ExecuteResponse:
         """Synchronous wrapper around :meth:`execute`.
@@ -247,6 +312,7 @@ class AiGatewayClient:
                 max_tokens=max_tokens,
                 temperature=temperature,
                 system=system,
+                target_host=target_host,
                 **extra_params,
             )
         )
@@ -260,6 +326,7 @@ class AiGatewayClient:
         max_tokens: int = 1024,
         temperature: Optional[float] = None,
         system: Optional[str] = None,
+        target_host: Optional[str] = None,
         **extra_params: Any,
     ) -> AsyncIterator[StreamChunk]:
         """Stream a chat completion through the gateway.
@@ -280,6 +347,8 @@ class AiGatewayClient:
             max_tokens: Maximum tokens to generate.
             temperature: Sampling temperature. Omitted if ``None``.
             system: System prompt.
+            target_host: Overrides the routing table's host. Required for
+                ``azure_openai``, which has no static host.
             **extra_params: Additional parameters forwarded to the provider.
 
         Returns:
@@ -296,6 +365,7 @@ class AiGatewayClient:
             max_tokens=max_tokens,
             temperature=temperature,
             system=system,
+            target_host=target_host,
             **extra_params,
         )
 
@@ -308,6 +378,7 @@ class AiGatewayClient:
         max_tokens: int = 1024,
         temperature: Optional[float] = None,
         system: Optional[str] = None,
+        target_host: Optional[str] = None,
         **extra_params: Any,
     ) -> List[StreamChunk]:
         """Synchronous wrapper around :meth:`stream`.
@@ -330,6 +401,7 @@ class AiGatewayClient:
                 max_tokens=max_tokens,
                 temperature=temperature,
                 system=system,
+                target_host=target_host,
                 **extra_params,
             )]
 
@@ -348,11 +420,22 @@ class AiGatewayClient:
         max_tokens: int,
         temperature: Optional[float],
         system: Optional[str],
+        target_host: Optional[str],
         extra_params: Dict[str, Any],
     ) -> Dict[str, Any]:
-        target_host = _PROVIDER_HOSTS.get(provider, f"api.{provider}.com")
+        route = PROVIDER_ROUTES.get(provider)
+        if route is None:
+            raise GatewayError(f"unknown provider: {provider}")
 
-        if provider == "anthropic":
+        host = target_host or route["host"]
+        if not host:
+            raise GatewayError(
+                f"provider {provider!r} has no default host; pass target_host explicitly"
+            )
+        target_path = route["path"].replace("{model}", model)
+        fmt = route["format"]
+
+        if fmt == "anthropic":
             # Anthropic separates system prompt from messages
             anthropic_messages = [m for m in messages if m.get("role") != "system"]
             if system is None:
@@ -368,8 +451,7 @@ class AiGatewayClient:
             if temperature is not None:
                 params["temperature"] = temperature
             params.update(extra_params)
-            target_path = "/v1/messages"
-        elif provider in ("google", "gemini"):
+        elif fmt == "gemini":
             gemini_msgs = []
             for m in messages:
                 role = m.get("role", "user")
@@ -379,7 +461,6 @@ class AiGatewayClient:
             if temperature is not None:
                 params["generationConfig"] = {"temperature": temperature, "maxOutputTokens": max_tokens}
             params.update(extra_params)
-            target_path = f"/v1beta/models/{model}:generateContent"
         else:
             # OpenAI-compatible format (OpenAI, Groq, Mistral, Together, etc.)
             params = {
@@ -390,7 +471,6 @@ class AiGatewayClient:
             if temperature is not None:
                 params["temperature"] = temperature
             params.update(extra_params)
-            target_path = "/v1/chat/completions"
 
         cfg = self._config
         return {
@@ -403,7 +483,7 @@ class AiGatewayClient:
             "action": {
                 "type": "ai.infer",
                 "method": "POST",
-                "target_host": target_host,
+                "target_host": host,
                 "target_path": target_path,
                 "params": params,
             },
