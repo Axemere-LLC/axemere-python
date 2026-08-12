@@ -8,6 +8,14 @@ Versioning follows [Semantic Versioning](https://semver.org/).
 ## [Unreleased]
 
 ### Fixed
+- CI lint checks now use a pinned, explicit rule set instead of an unpinned `ruff` install picking up whatever rules the latest release defaults to — this was causing spurious CI failures unrelated to any code change.
+- A failing lint check now actually blocks publishing to PyPI; previously the publish workflow skipped linting entirely and could ship a release even while CI was red.
+
+---
+
+## [0.2.0] - 2026-08-12
+
+### Fixed
 - Requests to `minimax`, `cohere`, and `together` no longer fail with a policy denial — their upstream hosts were incorrect (`api.minimax.chat` → `api.minimax.io`, `api.cohere.ai` → `api.cohere.com`, `api.together.xyz` → `api.together.ai`).
 - Requests to `cohere`, `groq`, `fireworks`, `openrouter`, `perplexity`, and `zhipu` no longer 404 — each provider now routes to its correct API path instead of the generic OpenAI-compatible path.
 - The `bedrock` provider now points at the correct region-scoped host (`bedrock-runtime.us-east-1.amazonaws.com`).
@@ -51,7 +59,8 @@ Versioning follows [Semantic Versioning](https://semver.org/).
 - Support for 20+ providers via proxy mode: openai, anthropic, gemini, cohere, mistral, groq, deepseek, together, fireworks, perplexity, openrouter, xai, nvidia-nim, upstage, moonshot, minimax, zhipu, and more.
 - All five packages carry `py.typed` markers for full type-checker visibility.
 
-[Unreleased]: https://github.com/Axemere-LLC/axemere-python/compare/v0.1.7...HEAD
+[Unreleased]: https://github.com/Axemere-LLC/axemere-python/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/Axemere-LLC/axemere-python/compare/v0.1.7...v0.2.0
 [0.1.7]: https://github.com/Axemere-LLC/axemere-python/compare/v0.1.6...v0.1.7
 [0.1.6]: https://github.com/Axemere-LLC/axemere-python/compare/v0.1.5...v0.1.6
 [0.1.5]: https://github.com/Axemere-LLC/axemere-python/releases/tag/v0.1.5

@@ -1,0 +1,7 @@
+line-length = 88
+target-version = "py310"
+
+[lint]
+# Explicit select so a new ruff release can't silently expand the enforced
+# rule set (as it did in this version's default when no config was present).
+select = ["E4", "E7", "E9", "F"]

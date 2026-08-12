@@ -26,7 +26,7 @@ jobs:
             packages/axemere-gateway-langchain
       - name: Lint
         run: |
-          pip install ruff
+          pip install ruff==0.16.2
           ruff check packages/
       - name: Test
         run: |

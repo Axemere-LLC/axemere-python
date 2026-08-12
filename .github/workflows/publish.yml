@@ -21,7 +21,8 @@ jobs:
             packages/axemere-gateway-anthropic \
             packages/axemere-gateway-google \
             packages/axemere-gateway-langchain
-          pip install pytest
+          pip install ruff==0.16.2 pytest
+          ruff check packages/
           pytest packages/ -v --tb=short
 
   publish-gateway:
