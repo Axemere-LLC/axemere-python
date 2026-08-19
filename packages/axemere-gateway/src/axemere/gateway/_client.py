@@ -145,6 +145,7 @@ class AiGatewayClient:
         temperature: Optional[float] = None,
         system: Optional[str] = None,
         target_host: Optional[str] = None,
+        project_id: Optional[str] = None,
         **extra_params: Any,
     ) -> ExecuteResponse:
         """Send a chat completion request through the gateway.
@@ -159,6 +160,9 @@ class AiGatewayClient:
             system: System prompt (extracted automatically for Anthropic).
             target_host: Overrides the routing table's host. Required for
                 ``azure_openai``, which has no static host.
+            project_id: Per-call attribution project, overriding
+                ``config.project_id`` for this request only. Falls back to
+                ``config.project_id`` when omitted.
             **extra_params: Additional parameters forwarded to the provider.
 
         Returns:
@@ -179,6 +183,7 @@ class AiGatewayClient:
             temperature=temperature,
             system=system,
             target_host=target_host,
+            project_id=project_id,
             extra_params=extra_params,
         )
         headers = self._build_headers()
@@ -204,6 +209,7 @@ class AiGatewayClient:
         temperature: Optional[float] = None,
         system: Optional[str] = None,
         target_host: Optional[str] = None,
+        project_id: Optional[str] = None,
         **extra_params: Any,
     ) -> AsyncIterator[StreamChunk]:
         """Stream a chat completion from the gateway (SSE).
@@ -219,6 +225,7 @@ class AiGatewayClient:
             temperature=temperature,
             system=system,
             target_host=target_host,
+            project_id=project_id,
             extra_params={**extra_params, "stream": True},
         )
         headers = self._build_headers()
@@ -297,6 +304,7 @@ class AiGatewayClient:
         temperature: Optional[float] = None,
         system: Optional[str] = None,
         target_host: Optional[str] = None,
+        project_id: Optional[str] = None,
         **extra_params: Any,
     ) -> ExecuteResponse:
         """Synchronous wrapper around :meth:`execute`.
@@ -313,6 +321,7 @@ class AiGatewayClient:
                 temperature=temperature,
                 system=system,
                 target_host=target_host,
+                project_id=project_id,
                 **extra_params,
             )
         )
@@ -327,6 +336,7 @@ class AiGatewayClient:
         temperature: Optional[float] = None,
         system: Optional[str] = None,
         target_host: Optional[str] = None,
+        project_id: Optional[str] = None,
         **extra_params: Any,
     ) -> AsyncIterator[StreamChunk]:
         """Stream a chat completion through the gateway.
@@ -349,6 +359,8 @@ class AiGatewayClient:
             system: System prompt.
             target_host: Overrides the routing table's host. Required for
                 ``azure_openai``, which has no static host.
+            project_id: Per-call attribution project, overriding
+                ``config.project_id`` for this request only.
             **extra_params: Additional parameters forwarded to the provider.
 
         Returns:
@@ -366,6 +378,7 @@ class AiGatewayClient:
             temperature=temperature,
             system=system,
             target_host=target_host,
+            project_id=project_id,
             **extra_params,
         )
 
@@ -379,6 +392,7 @@ class AiGatewayClient:
         temperature: Optional[float] = None,
         system: Optional[str] = None,
         target_host: Optional[str] = None,
+        project_id: Optional[str] = None,
         **extra_params: Any,
     ) -> List[StreamChunk]:
         """Synchronous wrapper around :meth:`stream`.
@@ -402,6 +416,7 @@ class AiGatewayClient:
                 temperature=temperature,
                 system=system,
                 target_host=target_host,
+                project_id=project_id,
                 **extra_params,
             )]
 
@@ -422,6 +437,7 @@ class AiGatewayClient:
         system: Optional[str],
         target_host: Optional[str],
         extra_params: Dict[str, Any],
+        project_id: Optional[str] = None,
     ) -> Dict[str, Any]:
         route = PROVIDER_ROUTES.get(provider)
         if route is None:
@@ -488,7 +504,7 @@ class AiGatewayClient:
                 "params": params,
             },
             "attribution": {
-                "project_id": cfg.project_id,
+                "project_id": project_id or cfg.project_id,
                 "customer_id": cfg.customer_id,
                 "account_id": cfg.account_id,
                 "labels": cfg.labels or {},

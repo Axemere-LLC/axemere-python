@@ -7,6 +7,18 @@ Versioning follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+---
+
+## [0.3.0] - 2026-08-19
+
+### Added
+- `axemere-gateway`: `execute()`, `execute_sync()`, `stream()`, and `stream_sync()` accept an optional per-call `project_id` override, matching the existing `workload_id` override. Falls back to `AiGatewayConfig.project_id` when omitted. Mirrors the Node SDK's `ExecuteParams.project_id`, which already supported this.
+- `axemere-gateway-langchain`: `ChatAiGateway` accepts a `project_id` constructor field, letting one `AiGatewayConfig` be reused across multiple `ChatAiGateway` instances that each attribute to a different project — the same pattern the existing `workload_id` field already supported.
+
+---
+
+## [0.2.1] - 2026-08-12
+
 ### Fixed
 - CI lint checks now use a pinned, explicit rule set instead of an unpinned `ruff` install picking up whatever rules the latest release defaults to — this was causing spurious CI failures unrelated to any code change.
 - A failing lint check now actually blocks publishing to PyPI; previously the publish workflow skipped linting entirely and could ship a release even while CI was red.
@@ -59,7 +71,8 @@ Versioning follows [Semantic Versioning](https://semver.org/).
 - Support for 20+ providers via proxy mode: openai, anthropic, gemini, cohere, mistral, groq, deepseek, together, fireworks, perplexity, openrouter, xai, nvidia-nim, upstage, moonshot, minimax, zhipu, and more.
 - All five packages carry `py.typed` markers for full type-checker visibility.
 
-[Unreleased]: https://github.com/Axemere-LLC/axemere-python/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/Axemere-LLC/axemere-python/compare/v0.2.1...HEAD
+[0.2.1]: https://github.com/Axemere-LLC/axemere-python/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/Axemere-LLC/axemere-python/compare/v0.1.7...v0.2.0
 [0.1.7]: https://github.com/Axemere-LLC/axemere-python/compare/v0.1.6...v0.1.7
 [0.1.6]: https://github.com/Axemere-LLC/axemere-python/compare/v0.1.5...v0.1.6

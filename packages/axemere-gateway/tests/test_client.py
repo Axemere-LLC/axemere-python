@@ -318,6 +318,85 @@ def test_build_payload_target_host_override():
     assert payload["action"]["target_path"] == "/v1/chat/completions"
 
 
+def test_build_payload_project_id_override():
+    client = AiGatewayClient(
+        AiGatewayConfig(gateway_url="http://gw", gateway_token="t", project_id="prj_config")
+    )
+    payload = client._build_payload(
+        provider="openai",
+        model="gpt-4o-mini",
+        messages=[{"role": "user", "content": "hi"}],
+        max_tokens=256,
+        temperature=None,
+        system=None,
+        target_host=None,
+        project_id="prj_override",
+        extra_params={},
+    )
+    assert payload["attribution"]["project_id"] == "prj_override"
+
+
+def test_build_payload_project_id_falls_back_to_config():
+    client = AiGatewayClient(
+        AiGatewayConfig(gateway_url="http://gw", gateway_token="t", project_id="prj_config")
+    )
+    payload = client._build_payload(
+        provider="openai",
+        model="gpt-4o-mini",
+        messages=[{"role": "user", "content": "hi"}],
+        max_tokens=256,
+        temperature=None,
+        system=None,
+        target_host=None,
+        extra_params={},
+    )
+    assert payload["attribution"]["project_id"] == "prj_config"
+
+
+def test_execute_sync_threads_project_id_override_into_payload():
+    """Regression test: project_id passed to execute()/execute_sync() must reach
+    the request payload, not just be silently accepted and ignored."""
+    client = AiGatewayClient(
+        AiGatewayConfig(gateway_url="http://gw", gateway_token="t", project_id="prj_config")
+    )
+    payload = {
+        "decision": "allow",
+        "record_id": "rec_1",
+        "result": {
+            "status_code": 200,
+            "body": {
+                "model": "gpt-4o-mini",
+                "choices": [{"message": {"role": "assistant", "content": "hi"}}],
+            },
+        },
+    }
+    resp = _response(200, payload)
+    captured: dict = {}
+
+    class _CapturingAsyncClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        async def post(self, *args, **kwargs):
+            captured["json"] = kwargs.get("json")
+            return resp
+
+    with mock.patch("axemere.gateway._client.httpx.AsyncClient", _CapturingAsyncClient):
+        client.execute_sync(
+            provider="openai",
+            model="gpt-4o-mini",
+            messages=[{"role": "user", "content": "hi"}],
+            project_id="prj_call_override",
+        )
+    assert captured["json"]["attribution"]["project_id"] == "prj_call_override"
+
+
 def test_build_payload_sends_ai_infer_action_type():
     client = AiGatewayClient(AiGatewayConfig(gateway_url="http://gw", gateway_token="t"))
     payload = client._build_payload(

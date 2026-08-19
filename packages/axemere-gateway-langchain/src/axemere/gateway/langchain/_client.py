@@ -63,6 +63,10 @@ class ChatAiGateway(BaseChatModel):
     # Per-call workload override — set this to attribute a single agent's calls
     # to its own workload_id without creating a new AiGatewayConfig object.
     workload_id: Optional[str] = None
+    # Per-call project override — same idea as workload_id, for project_id.
+    # Lets a caller reuse one AiGatewayConfig across roles/agents while still
+    # attributing each ChatAiGateway instance's calls to its own project.
+    project_id: Optional[str] = None
     # Per-call attribution labels — merged with any labels in AiGatewayConfig.
     labels: Optional[Dict[str, str]] = None
     # Populated by bind_tools(); not part of the constructor signature.
@@ -89,6 +93,9 @@ class ChatAiGateway(BaseChatModel):
 
     def _effective_workload_id(self, cfg: AiGatewayConfig) -> Optional[str]:
         return self.workload_id or cfg.workload_id or None
+
+    def _effective_project_id(self, cfg: AiGatewayConfig) -> Optional[str]:
+        return self.project_id or cfg.project_id or None
 
     def _effective_labels(self, cfg: AiGatewayConfig) -> Dict[str, str]:
         base: Dict[str, str] = {"source": "langchain"}
@@ -282,7 +289,7 @@ class ChatAiGateway(BaseChatModel):
                 "params": params,
             },
             "attribution": {
-                "project_id": cfg.project_id,
+                "project_id": self._effective_project_id(cfg),
                 "customer_id": cfg.customer_id,
                 "account_id": cfg.account_id,
                 "labels": self._effective_labels(cfg),
