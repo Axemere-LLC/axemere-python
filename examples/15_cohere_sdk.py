@@ -32,7 +32,7 @@ COHERE_CHAT_URL = "https://api.cohere.com/v2/chat"
 def demo_single_chat(client: AiGatewayHttpClient) -> None:
     print("\n--- Cohere single chat ---")
     payload = {
-        "model": "command-r-plus",
+        "model": "command-a-03-2025",
         "messages": [{"role": "user", "content": "What is 2 + 2? Answer in one sentence."}],
         "max_tokens": 64,
     }
@@ -56,7 +56,7 @@ def demo_multi_turn(client: AiGatewayHttpClient) -> None:
         {"role": "user", "content": "Name three programming languages invented before 1990."},
     ]
     payload = {
-        "model": "command-r-plus",
+        "model": "command-a-03-2025",
         "messages": messages,
         "max_tokens": 128,
     }
@@ -96,7 +96,7 @@ def demo_streaming(cfg: AiGatewayConfig) -> None:
             "target_host": "api.cohere.com",
             "target_path": "/v2/chat",
             "params": {
-                "model": "command-r-plus",
+                "model": "command-a-03-2025",
                 "messages": [{"role": "user", "content": "Tell me a one-sentence fun fact about the ocean."}],
                 "max_tokens": 128,
                 "stream": True,
@@ -110,11 +110,13 @@ def demo_streaming(cfg: AiGatewayConfig) -> None:
         },
     }
 
+    headers = {"Authorization": f"Bearer {cfg.gateway_token}"} if cfg.gateway_token else {}
     with httpx.Client(timeout=60.0) as client:
         with client.stream(
             "POST",
             f"{cfg.gateway_url}/v1/actions:execute",
             json=action_request,
+            headers=headers,
         ) as response:
             if response.status_code != 200:
                 response.read()
@@ -124,10 +126,15 @@ def demo_streaming(cfg: AiGatewayConfig) -> None:
             print(f"Content-Type: {response.headers.get('content-type')}")
             print("Stream: ", end="", flush=True)
             for line in response.iter_lines():
-                if not line:
+                # Cohere's SSE events span two lines ("event: content-delta" then
+                # "data: {...}") — only the data line is JSON, and only after
+                # stripping its "data: " prefix. Every line previously failed
+                # json.loads() silently (caught below), so no text was ever
+                # printed even though the stream itself worked.
+                if not line.startswith("data: "):
                     continue
                 try:
-                    event = json.loads(line)
+                    event = json.loads(line[len("data: "):])
                 except json.JSONDecodeError:
                     continue
                 event_type = event.get("type")
@@ -149,7 +156,7 @@ def main() -> None:
     print("(Cohere API key is managed by the gateway — set COHERE_API_KEY in the root .env)")
 
     try:
-        with AiGatewayHttpClient(config=cfg) as client:
+        with AiGatewayHttpClient(config=cfg, target_host="api.cohere.com") as client:
             demo_single_chat(client)
             demo_multi_turn(client)
         demo_streaming(cfg)

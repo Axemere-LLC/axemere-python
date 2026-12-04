@@ -47,11 +47,13 @@ def demo_streaming(cfg: AiGatewayConfig) -> None:
 
     # When stream=True, the gateway returns a raw SSE stream (text/event-stream)
     # instead of a JSON ConnectorResultDTO envelope.
+    headers = {"Authorization": f"Bearer {cfg.gateway_token}"} if cfg.gateway_token else {}
     with httpx.Client(timeout=60.0) as client:
         with client.stream(
             "POST",
             f"{cfg.gateway_url}/v1/actions:execute",
             json=action_request,
+            headers=headers,
         ) as response:
             if response.status_code != 200:
                 response.read()

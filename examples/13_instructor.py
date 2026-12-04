@@ -70,7 +70,7 @@ def demo_anthropic_extraction(cfg: AiGatewayConfig) -> None:
         ],
     )
     print(f"Attendees: {', '.join(notes.attendees)}")
-    print(f"Action items:")
+    print("Action items:")
     for item in notes.action_items:
         print(f"  - {item}")
     print(f"Summary: {notes.summary}")

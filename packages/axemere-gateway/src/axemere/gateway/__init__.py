@@ -16,6 +16,7 @@ from axemere.gateway._types import (
     Metering,
     StreamChunk,
     CostBreakdownItem,
+    ToolCall,
 )
 
 __version__ = "0.1.0"
@@ -36,4 +37,5 @@ __all__ = [
     "Metering",
     "StreamChunk",
     "CostBreakdownItem",
+    "ToolCall",
 ]

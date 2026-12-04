@@ -113,11 +113,11 @@ def main() -> None:
         skip_reason = check_skip(num, only, manual_skips)
 
         if skip_reason:
-            print(colored(f"  SKIP  ", YELLOW) + colored(label, BOLD) + f"  ({skip_reason})")
+            print(colored("  SKIP  ", YELLOW) + colored(label, BOLD) + f"  ({skip_reason})")
             results.append((num, path, "skip", None, 0.0, ""))
             continue
 
-        print(colored(f"  RUN   ", CYAN) + colored(label, BOLD) + " ...", end="", flush=True)
+        print(colored("  RUN   ", CYAN) + colored(label, BOLD) + " ...", end="", flush=True)
         passed, elapsed, output = run_example(path)
 
         if passed:

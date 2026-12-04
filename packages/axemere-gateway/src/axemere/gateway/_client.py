@@ -21,6 +21,7 @@ from axemere.gateway._types import (
     ExecuteResponse,
     Metering,
     StreamChunk,
+    ToolCall,
 )
 
 # ------------------------------------------------------------------
@@ -106,8 +107,158 @@ PROVIDER_ROUTES: Dict[str, ProviderRoute] = {
         "path": "",
         "format": "openai",
     },
-    "azure_openai": {"host": "", "path": "/v1/chat/completions", "format": "openai"},
+    # Azure's own REST shape, not the generic OpenAI-compatible path: the
+    # deployment name goes in the path (not "model" in the body, though we
+    # still send that too — Azure ignores it) and api-version is a required
+    # query parameter the azure_openai connector never adds itself
+    # (internal/connectors/azure_openai/connector.go just concatenates
+    # host+TargetPath verbatim, no rewriting).
+    "azure_openai": {
+        "host": "",
+        "path": "/openai/deployments/{model}/chat/completions?api-version=2024-12-01-preview",
+        "format": "openai",
+    },
 }
+
+
+def _strip_unsupported_schema_fields(schema: Any) -> Any:
+    """Recursively strip JSON Schema fields Gemini's API rejects (e.g. additionalProperties, strict)."""
+    if isinstance(schema, dict):
+        return {
+            k: _strip_unsupported_schema_fields(v)
+            for k, v in schema.items()
+            if k not in ("additionalProperties", "strict")
+        }
+    if isinstance(schema, list):
+        return [_strip_unsupported_schema_fields(v) for v in schema]
+    return schema
+
+
+def _translate_gemini_tools(tools: Any) -> Any:
+    """Convert OpenAI-shaped function tools into Gemini's functionDeclarations shape.
+
+    Native Gemini tool blocks (already containing "functionDeclarations") pass
+    through unchanged, so callers who already speak Gemini's format directly
+    aren't double-converted.
+    """
+    if not isinstance(tools, list):
+        return tools
+
+    declarations = []
+    passthrough = []
+    for tool in tools:
+        if not isinstance(tool, dict) or "functionDeclarations" in tool:
+            passthrough.append(tool)
+            continue
+        fn = tool.get("function")
+        if tool.get("type") != "function" or not isinstance(fn, dict):
+            passthrough.append(tool)
+            continue
+        declaration: Dict[str, Any] = {"name": fn.get("name", "")}
+        if "description" in fn:
+            declaration["description"] = fn["description"]
+        if "parameters" in fn:
+            declaration["parameters"] = _strip_unsupported_schema_fields(fn["parameters"])
+        declarations.append(declaration)
+
+    result = list(passthrough)
+    if declarations:
+        result.append({"functionDeclarations": declarations})
+    return result
+
+
+def _translate_gemini_tool_choice(tool_choice: Any) -> Any:
+    """Convert OpenAI-shaped tool_choice into Gemini's toolConfig shape.
+
+    Gemini's real API has no top-level ``tool_choice`` field at all — sending
+    one gets a flat 400 ("Unknown name \"tool_choice\": Cannot find field.").
+    Tool-use steering lives at ``toolConfig.functionCallingConfig.mode``
+    (``AUTO`` | ``ANY`` | ``NONE``), plus ``allowedFunctionNames`` to force a
+    specific tool. The caller of this function is responsible for moving the
+    *key* from ``tool_choice`` to ``toolConfig`` in the outgoing params — this
+    only translates the *value*. A dict already shaped like Gemini's (having
+    "functionCallingConfig") passes through unchanged.
+    """
+    if tool_choice == "auto":
+        return {"functionCallingConfig": {"mode": "AUTO"}}
+    if tool_choice == "required":
+        return {"functionCallingConfig": {"mode": "ANY"}}
+    if tool_choice == "none":
+        return {"functionCallingConfig": {"mode": "NONE"}}
+    if isinstance(tool_choice, dict) and tool_choice.get("type") == "function":
+        fn = tool_choice.get("function")
+        if isinstance(fn, dict) and "name" in fn:
+            return {
+                "functionCallingConfig": {
+                    "mode": "ANY",
+                    "allowedFunctionNames": [fn["name"]],
+                }
+            }
+    return tool_choice
+
+
+def _translate_anthropic_tools(tools: Any) -> Any:
+    """Convert OpenAI-shaped function tools into Anthropic's custom-tool shape.
+
+    Anthropic's ``type`` field is a discriminator for its own built-in tools
+    (``bash_20250124``, ``web_search_20250305``, etc.) plus ``custom`` — it has
+    no ``"type": "function"`` convention, and its schema field is
+    ``input_schema``, not ``parameters``. A caller sending OpenAI-shaped tools
+    gets a hard 400 from Anthropic's API today. Native Anthropic tool blocks
+    (anything without ``"type": "function"``) pass through unchanged, so
+    callers who already speak Anthropic's format directly aren't
+    double-converted.
+    """
+    if not isinstance(tools, list):
+        return tools
+
+    translated = []
+    for tool in tools:
+        if not isinstance(tool, dict):
+            translated.append(tool)
+            continue
+        fn = tool.get("function")
+        if tool.get("type") != "function" or not isinstance(fn, dict):
+            translated.append(tool)
+            continue
+        entry: Dict[str, Any] = {"name": fn.get("name", "")}
+        if "description" in fn:
+            entry["description"] = fn["description"]
+        if "parameters" in fn:
+            entry["input_schema"] = fn["parameters"]
+        translated.append(entry)
+    return translated
+
+
+def _translate_anthropic_tool_choice(tool_choice: Any) -> Any:
+    """Convert OpenAI-shaped tool_choice into Anthropic's shape.
+
+    OpenAI: ``"auto"`` | ``"required"`` | ``"none"`` |
+    ``{"type": "function", "function": {"name": ...}}``.
+    Anthropic: ``{"type": "auto"}`` | ``{"type": "any"}`` | ``{"type": "none"}`` |
+    ``{"type": "tool", "name": ...}``. A dict already shaped like Anthropic's
+    (no ``"function"`` key) passes through unchanged.
+
+    ``"auto"``, ``"required"``, and forcing a specific tool are live-verified:
+    Anthropic returns the expected tool_use behavior for each. ``"none"`` is
+    syntactically accepted by Anthropic's API (no error) but, in testing,
+    did NOT suppress tool use the way OpenAI's "none" does — the model still
+    called the tool. That looks like a real semantic difference on
+    Anthropic's side (it may not support true tool suppression while tools
+    are listed), not a bug in this translation, but treat "none" as
+    best-effort until confirmed further.
+    """
+    if tool_choice == "auto":
+        return {"type": "auto"}
+    if tool_choice == "required":
+        return {"type": "any"}
+    if tool_choice == "none":
+        return {"type": "none"}
+    if isinstance(tool_choice, dict) and tool_choice.get("type") == "function":
+        fn = tool_choice.get("function")
+        if isinstance(fn, dict) and "name" in fn:
+            return {"type": "tool", "name": fn["name"]}
+    return tool_choice
 
 
 class AiGatewayClient:
@@ -467,6 +618,10 @@ class AiGatewayClient:
             if temperature is not None:
                 params["temperature"] = temperature
             params.update(extra_params)
+            if "tools" in params:
+                params["tools"] = _translate_anthropic_tools(params["tools"])
+            if "tool_choice" in params:
+                params["tool_choice"] = _translate_anthropic_tool_choice(params["tool_choice"])
         elif fmt == "gemini":
             gemini_msgs = []
             for m in messages:
@@ -477,6 +632,13 @@ class AiGatewayClient:
             if temperature is not None:
                 params["generationConfig"] = {"temperature": temperature, "maxOutputTokens": max_tokens}
             params.update(extra_params)
+            if "tools" in params:
+                params["tools"] = _translate_gemini_tools(params["tools"])
+            if "tool_choice" in params:
+                # Gemini has no top-level tool_choice field — moving it to
+                # toolConfig (not just reshaping the value) is what the
+                # real API actually expects.
+                params["toolConfig"] = _translate_gemini_tool_choice(params.pop("tool_choice"))
         else:
             # OpenAI-compatible format (OpenAI, Groq, Mistral, Together, etc.)
             params = {
@@ -567,6 +729,7 @@ class AiGatewayClient:
             )
 
         content = AiGatewayClient._extract_content(body, provider=provider)
+        tool_calls = AiGatewayClient._extract_tool_calls(body, provider=provider)
         model = ""
         if isinstance(body, dict):
             model = body.get("model", "")
@@ -579,6 +742,7 @@ class AiGatewayClient:
             model=model,
             record_hash=data.get("record_hash", ""),
             provider_response=body if isinstance(body, dict) else None,
+            tool_calls=tool_calls,
         )
 
     @staticmethod
@@ -622,12 +786,92 @@ class AiGatewayClient:
                 return ""
             parts = candidates[0].get("content", {}).get("parts", [])
             return "".join(p.get("text", "") for p in parts)
+        elif provider == "cohere":
+            # Cohere's v2 /v2/chat has no "choices" array at all — the message
+            # sits at the top level, and its content is an array of blocks
+            # (like Anthropic), not a plain string like OpenAI. Confirmed
+            # against a real captured response (mvgc's own
+            # internal/connectors/cohere/testdata/chat_plain.json); the
+            # connector is pure passthrough, so this is exactly what callers
+            # receive.
+            msg = body.get("message", {})
+            blocks = msg.get("content", []) if isinstance(msg, dict) else []
+            if not isinstance(blocks, list):
+                return ""
+            return "".join(b.get("text", "") for b in blocks if isinstance(b, dict) and b.get("type") == "text")
         else:
             choices = body.get("choices", [])
             if not choices:
                 return ""
             msg = choices[0].get("message", {})
             return msg.get("content") or ""
+
+    @staticmethod
+    def _extract_tool_calls(body: Any, *, provider: str) -> List[ToolCall]:
+        if not isinstance(body, dict):
+            return []
+        if provider == "anthropic":
+            blocks = body.get("content", [])
+            return [
+                ToolCall(
+                    id=b.get("id", ""),
+                    name=b.get("name", ""),
+                    arguments=json.dumps(b.get("input", {})),
+                )
+                for b in blocks
+                if isinstance(b, dict) and b.get("type") == "tool_use"
+            ]
+        elif provider in ("google", "gemini"):
+            candidates = body.get("candidates", [])
+            if not candidates:
+                return []
+            parts = candidates[0].get("content", {}).get("parts", [])
+            calls = []
+            for p in parts:
+                fc = p.get("functionCall") if isinstance(p, dict) else None
+                if not isinstance(fc, dict):
+                    continue
+                calls.append(
+                    ToolCall(
+                        id=fc.get("id") or f"call_{uuid.uuid4().hex[:28]}",
+                        name=fc.get("name", ""),
+                        arguments=json.dumps(fc.get("args", {})),
+                    )
+                )
+            return calls
+        elif provider == "cohere":
+            # Cohere's documented v2 tool-calling shape mirrors OpenAI's at
+            # message.tool_calls[] = {id, type:"function", function:{name,
+            # arguments}} — unlike the content shape above, this is NOT
+            # verified against a captured fixture in this codebase (no
+            # Cohere credential was available to generate one). Re-verify
+            # against a live response before treating this as settled.
+            msg = body.get("message", {})
+            raw_calls = (msg.get("tool_calls") or []) if isinstance(msg, dict) else []
+            return [
+                ToolCall(
+                    id=c.get("id", ""),
+                    name=c.get("function", {}).get("name", ""),
+                    arguments=c.get("function", {}).get("arguments", ""),
+                )
+                for c in raw_calls
+                if isinstance(c, dict)
+            ]
+        else:
+            choices = body.get("choices", [])
+            if not choices:
+                return []
+            msg = choices[0].get("message", {})
+            raw_calls = msg.get("tool_calls") or []
+            return [
+                ToolCall(
+                    id=c.get("id", ""),
+                    name=c.get("function", {}).get("name", ""),
+                    arguments=c.get("function", {}).get("arguments", ""),
+                )
+                for c in raw_calls
+                if isinstance(c, dict)
+            ]
 
     @staticmethod
     def _extract_error_message(body: Any) -> str:

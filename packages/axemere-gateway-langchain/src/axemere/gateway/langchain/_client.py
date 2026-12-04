@@ -21,6 +21,7 @@ from langchain_core.outputs import ChatGeneration, ChatGenerationChunk, ChatResu
 from pydantic import Field
 
 from axemere.gateway import AiGatewayConfig, PROVIDER_ROUTES
+from axemere.gateway._client import _translate_anthropic_tools, _translate_gemini_tools
 from axemere.gateway._errors import GatewayError, PolicyDeniedError
 
 # Provider routing (host/path/format per provider) lives in axemere.gateway
@@ -260,7 +261,13 @@ class ChatAiGateway(BaseChatModel):
             if self.temperature is not None:
                 params["temperature"] = self.temperature
             if bound_tools:
-                params["tools"] = bound_tools
+                # bind_tools() always produces OpenAI-shaped dicts; translate
+                # into Anthropic's native custom-tool shape the same way
+                # axemere.gateway._client._build_payload does, so a caller
+                # using ChatAiGateway gets identical behavior to the raw
+                # AiGatewayClient. Idempotent — already-native tool blocks
+                # pass through unchanged.
+                params["tools"] = _translate_anthropic_tools(bound_tools)
 
         elif fmt == "gemini":
             system_instruction, contents, generation_config = self._messages_to_gemini(messages)
@@ -270,6 +277,13 @@ class ChatAiGateway(BaseChatModel):
             }
             if system_instruction:
                 params["systemInstruction"] = system_instruction
+            if bound_tools:
+                # Previously missing entirely: bound_tools was silently
+                # dropped for Gemini, so tool calls bound via bind_tools()
+                # never reached the model. See the anthropic branch above
+                # for why translation happens here rather than in
+                # bind_tools() itself.
+                params["tools"] = _translate_gemini_tools(bound_tools)
 
         else:
             raise GatewayError(f"Unknown message format {fmt!r} for provider {self.provider!r}")
@@ -360,6 +374,23 @@ class ChatAiGateway(BaseChatModel):
 
         parts = candidates[0].get("content", {}).get("parts", [])
         text = "".join(p.get("text", "") for p in parts if "text" in p)
+
+        tool_calls = []
+        for p in parts:
+            fc = p.get("functionCall") if isinstance(p, dict) else None
+            if not isinstance(fc, dict):
+                continue
+            tool_calls.append(
+                {
+                    "id": fc.get("id") or f"call_{uuid.uuid4().hex[:28]}",
+                    "name": fc.get("name", ""),
+                    "args": fc.get("args", {}),
+                    "type": "tool_call",
+                }
+            )
+
+        if tool_calls:
+            return AIMessage(content=text, tool_calls=tool_calls)
         return AIMessage(content=text)
 
     def _parse_response(self, provider_format: str, body: Dict[str, Any]) -> AIMessage:
@@ -619,19 +650,18 @@ class ChatAiGateway(BaseChatModel):
     ) -> "ChatAiGateway":
         """Return a copy of this model with the given tools bound.
 
-        Tools are converted to the provider-specific wire format and included
-        in every subsequent _generate() call.
+        Always produces OpenAI-shaped tool dicts — _build_action_request
+        translates into whatever shape self.provider actually needs
+        (Anthropic, Gemini, or passthrough for OpenAI-compatible providers),
+        the same single translation path AiGatewayClient uses, so behavior
+        doesn't fork between this wrapper and the raw client.
         """
-        fmt = PROVIDER_ROUTES[self.provider]["format"]
         formatted: List[Dict[str, Any]] = []
         for tool in tools:
             if isinstance(tool, dict):
                 formatted.append(tool)
             elif hasattr(tool, "name") and hasattr(tool, "description"):
-                if fmt == "anthropic":
-                    formatted.append(self._tool_to_anthropic_format(tool))
-                else:
-                    formatted.append(self._tool_to_openai_format(tool))
+                formatted.append(self._tool_to_openai_format(tool))
             else:
                 formatted.append(tool)
 
@@ -646,14 +676,6 @@ class ChatAiGateway(BaseChatModel):
                 "description": getattr(tool, "description", ""),
                 "parameters": schema,
             },
-        }
-
-    def _tool_to_anthropic_format(self, tool: Any) -> Dict[str, Any]:
-        schema = _get_tool_schema(tool)
-        return {
-            "name": tool.name,
-            "description": getattr(tool, "description", ""),
-            "input_schema": schema,
         }
 
 

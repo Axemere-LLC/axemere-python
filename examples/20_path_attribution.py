@@ -32,7 +32,7 @@ import os
 import sys
 
 import anthropic
-import httpx
+import httpx2
 from dotenv import load_dotenv
 from openai import OpenAI
 
@@ -41,12 +41,39 @@ load_dotenv()
 
 GATEWAY_URL = os.environ.get("AXEMERE_GATEWAY_URL", "http://localhost:7080")
 WORKLOAD_ID = os.environ.get("AXEMERE_WORKLOAD_ID", "wl-prod-app-1")
+GATEWAY_TOKEN = os.environ.get("AXEMERE_GATEWAY_TOKEN", "")
+
+# /k/{token} is the gateway's own auth signal for path-prefix routing — without
+# it, a managed gateway rejects every request here with 401, regardless of
+# what api_key value the provider SDK sends (Anthropic's x-api-key header in
+# particular is never accepted as gateway auth, no matter its value).
+_K_SEGMENT = f"/k/{GATEWAY_TOKEN}" if GATEWAY_TOKEN else ""
 
 
-def _http_client(**extra_headers: str) -> httpx.Client:
-    """Build a shared httpx.Client with any per-call extra headers."""
+def _redact(url: str) -> str:
+    """Mask the /k/{token} segment before printing — it's a live credential."""
+    return url.replace(f"/k/{GATEWAY_TOKEN}", "/k/***") if GATEWAY_TOKEN else url
+
+
+# The current anthropic SDK defaults to sending "Authorization: Bearer
+# {api_key}" rather than its older "x-api-key" header. The gateway forwards
+# that header upstream to Anthropic's real API too, which then rejects it
+# outright ("Invalid bearer token") since it's the gateway token, not an
+# Anthropic credential. /k/{token} in the URL is already sufficient gateway
+# auth on its own, so the conflicting header must be suppressed rather than
+# sent with any value.
+_SUPPRESS_SDK_AUTH_HEADER = {"authorization": anthropic.Omit()}
+
+
+def _http_client(**extra_headers: str) -> httpx2.Client:
+    """Build a shared HTTP client with any per-call extra headers.
+
+    Current anthropic/openai both require an httpx2.Client specifically for
+    the http_client= constructor argument — passing a plain httpx.Client
+    raises "this SDK uses httpx2" outright.
+    """
     headers = {k: v for k, v in extra_headers.items() if v}
-    return httpx.Client(headers=headers)
+    return httpx2.Client(headers=headers)
 
 
 # ---------------------------------------------------------------------------
@@ -58,12 +85,13 @@ def demo_anthropic_path_attribution() -> None:
     print("\n--- Pattern 1: Anthropic SDK with path attribution ---")
 
     client = anthropic.Anthropic(
-        base_url=f"{GATEWAY_URL}/proxy/anthropic/w/{WORKLOAD_ID}/p/proj-q3",
-        api_key="any-value",  # real key is held by the gateway
+        base_url=f"{GATEWAY_URL}/proxy/anthropic{_K_SEGMENT}/w/{WORKLOAD_ID}/p/proj-q3",
+        api_key=GATEWAY_TOKEN or "any-value",
+        default_headers=_SUPPRESS_SDK_AUTH_HEADER,
         http_client=_http_client(),
     )
 
-    print(f"Base URL: {GATEWAY_URL}/proxy/anthropic/w/{WORKLOAD_ID}/p/proj-q3")
+    print(f"Base URL: {_redact(f'{GATEWAY_URL}/proxy/anthropic{_K_SEGMENT}/w/{WORKLOAD_ID}/p/proj-q3')}")
     print("Attribution: workload_id + project_id encoded in path — no headers needed")
 
     response = client.messages.create(
@@ -86,12 +114,12 @@ def demo_openai_path_attribution() -> None:
     # in the base_url after attribution labels. Anthropic SDK includes /v1 in its
     # endpoint paths so no /v1 is needed there.
     client = OpenAI(
-        base_url=f"{GATEWAY_URL}/proxy/openai/w/{WORKLOAD_ID}/p/proj-analytics/v1",
-        api_key="any-value",
+        base_url=f"{GATEWAY_URL}/proxy/openai{_K_SEGMENT}/w/{WORKLOAD_ID}/p/proj-analytics/v1",
+        api_key=GATEWAY_TOKEN or "any-value",
         http_client=_http_client(),
     )
 
-    print(f"Base URL: {GATEWAY_URL}/proxy/openai/w/{WORKLOAD_ID}/p/proj-analytics/v1")
+    print(f"Base URL: {_redact(f'{GATEWAY_URL}/proxy/openai{_K_SEGMENT}/w/{WORKLOAD_ID}/p/proj-analytics/v1')}")
 
     response = client.chat.completions.create(
         model="gpt-4o-mini",
@@ -114,8 +142,9 @@ def make_client(customer_id: str) -> anthropic.Anthropic:
     appears in HTTP access logs and distributed traces.
     """
     return anthropic.Anthropic(
-        base_url=f"{GATEWAY_URL}/proxy/anthropic/w/{WORKLOAD_ID}/c/{customer_id}",
-        api_key="any-value",
+        base_url=f"{GATEWAY_URL}/proxy/anthropic{_K_SEGMENT}/w/{WORKLOAD_ID}/c/{customer_id}",
+        api_key=GATEWAY_TOKEN or "any-value",
+        default_headers=_SUPPRESS_SDK_AUTH_HEADER,
         http_client=_http_client(),
     )
 
@@ -127,8 +156,8 @@ def demo_per_customer_saas() -> None:
     acme_client   = make_client("cust-acme-corp")
     globex_client = make_client("cust-globex-ind")
 
-    print(f"ACME base URL:   {GATEWAY_URL}/proxy/anthropic/w/{WORKLOAD_ID}/c/cust-acme-corp")
-    print(f"Globex base URL: {GATEWAY_URL}/proxy/anthropic/w/{WORKLOAD_ID}/c/cust-globex-ind")
+    print(f"ACME base URL:   {_redact(f'{GATEWAY_URL}/proxy/anthropic{_K_SEGMENT}/w/{WORKLOAD_ID}/c/cust-acme-corp')}")
+    print(f"Globex base URL: {_redact(f'{GATEWAY_URL}/proxy/anthropic{_K_SEGMENT}/w/{WORKLOAD_ID}/c/cust-globex-ind')}")
     print("Both calls below are attributed to different customer_ids automatically")
 
     acme_resp = acme_client.messages.create(
@@ -154,12 +183,17 @@ def demo_all_fields() -> None:
     print("\n--- Pattern 4: All four fields (order-independent) ---")
 
     # These two base URLs produce identical attribution results:
-    url_a = f"{GATEWAY_URL}/proxy/anthropic/w/{WORKLOAD_ID}/p/proj-abc/a/acct-eng/c/cust-xyz"
-    url_b = f"{GATEWAY_URL}/proxy/anthropic/c/cust-xyz/w/{WORKLOAD_ID}/a/acct-eng/p/proj-abc"
+    url_a = f"{GATEWAY_URL}/proxy/anthropic{_K_SEGMENT}/w/{WORKLOAD_ID}/p/proj-abc/a/acct-eng/c/cust-xyz"
+    url_b = f"{GATEWAY_URL}/proxy/anthropic{_K_SEGMENT}/c/cust-xyz/w/{WORKLOAD_ID}/a/acct-eng/p/proj-abc"
 
-    client = anthropic.Anthropic(base_url=url_a, api_key="any-value", http_client=_http_client())
-    print(f"Using: {url_a}")
-    print(f"Same as: {url_b}")
+    client = anthropic.Anthropic(
+        base_url=url_a,
+        api_key=GATEWAY_TOKEN or "any-value",
+        default_headers=_SUPPRESS_SDK_AUTH_HEADER,
+        http_client=_http_client(),
+    )
+    print(f"Using: {_redact(url_a)}")
+    print(f"Same as: {_redact(url_b)}")
 
     response = client.messages.create(
         model="claude-haiku-4-5-20251001",
@@ -183,13 +217,14 @@ def demo_header_override() -> None:
     print("\n--- Pattern 5: Per-request header override ---")
 
     client = anthropic.Anthropic(
-        base_url=f"{GATEWAY_URL}/proxy/anthropic/w/{WORKLOAD_ID}/p/proj-default",
-        api_key="any-value",
+        base_url=f"{GATEWAY_URL}/proxy/anthropic{_K_SEGMENT}/w/{WORKLOAD_ID}/p/proj-default",
+        api_key=GATEWAY_TOKEN or "any-value",
+        default_headers=_SUPPRESS_SDK_AUTH_HEADER,
         http_client=_http_client(**{"X-MVGC-Project-ID": "proj-special-debug"}),
     )
 
-    print(f"Path encodes project_id=proj-default")
-    print(f"X-MVGC-Project-ID: proj-special-debug  (header wins for this request)")
+    print("Path encodes project_id=proj-default")
+    print("X-MVGC-Project-ID: proj-special-debug  (header wins for this request)")
 
     response = client.messages.create(
         model="claude-haiku-4-5-20251001",

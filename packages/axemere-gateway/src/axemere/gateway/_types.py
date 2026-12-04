@@ -36,6 +36,20 @@ class Metering:
 
 
 @dataclass
+class ToolCall:
+    """A single tool/function call requested by the model, normalized across providers.
+
+    ``arguments`` is always a JSON-encoded string (matching OpenAI's own
+    ``function.arguments`` convention), regardless of the source provider's
+    native shape.
+    """
+
+    id: str = ""
+    name: str = ""
+    arguments: str = ""
+
+
+@dataclass
 class ExecuteResponse:
     """Response from a successful gateway execute call."""
 
@@ -46,6 +60,7 @@ class ExecuteResponse:
     model: str = ""
     record_hash: str = ""
     provider_response: Optional[Dict[str, Any]] = None
+    tool_calls: List[ToolCall] = field(default_factory=list)
 
 
 @dataclass

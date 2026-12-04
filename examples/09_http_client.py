@@ -11,7 +11,6 @@ Run:
     python 09_http_client.py
 """
 
-import json
 import sys
 
 from dotenv import load_dotenv

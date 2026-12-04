@@ -57,6 +57,184 @@ def test_live_basic_completion():
 
 
 # ---------------------------------------------------------------------------
+# Basic completion across providers
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "provider,model,max_tokens,target_host",
+    [
+        ("openai", "gpt-4o-mini", 10, None),
+        # gemini-3.8-flash spends part of its token budget on invisible
+        # "thinking" tokens before producing visible output; 10 is consumed
+        # entirely by thinking, leaving nothing for the actual reply.
+        ("gemini", "gemini-3.8-flash", 200, None),
+        ("cohere", "command-a-03-2025", 10, None),
+        # azure_openai has no static host and no gateway-side path rewriting
+        # (internal/connectors/azure_openai/connector.go just concatenates
+        # host+TargetPath verbatim) — this is the one case that exercises
+        # PROVIDER_ROUTES' Azure-specific deployment path, not just a bare
+        # model name in a generic path.
+        ("azure_openai", "gpt-4o", 10, "mvgc-provider-testing.openai.azure.com"),
+    ],
+)
+def test_live_basic_completion_across_providers(provider, model, max_tokens, target_host):
+    """Exercises providers beyond Anthropic.
+
+    The request/response shaping fixed in axemere-sdks#14 (Gemini's
+    "contents" shape) and axemere-sdks#12 (Gemini content extraction) only
+    matter once something actually calls Gemini live; Anthropic alone
+    doesn't catch provider-specific shaping bugs since it was already
+    correct before those fixes landed.
+    """
+    from axemere.gateway import PolicyDeniedError
+
+    client = _make_client()
+    try:
+        result = client.execute_sync(
+            provider=provider,
+            model=model,
+            target_host=target_host,
+            messages=[{"role": "user", "content": "Reply with the single word: pong"}],
+            max_tokens=max_tokens,
+        )
+    except PolicyDeniedError as exc:
+        # This gateway test account only has a BYOK/OAuth credential
+        # configured for Anthropic; providers it has no credential for fail
+        # policy evaluation before the request ever reaches the upstream
+        # provider. That's an account-configuration gap, not a code
+        # regression — skip rather than fail. A real request/response
+        # shaping bug would surface as a different error (an upstream 4xx)
+        # once a credential is configured.
+        if "credential" in (exc.reason or ""):
+            pytest.skip(f"no {provider} credential configured on this gateway test account: {exc}")
+        raise
+    assert result.content, "Expected non-empty content from live gateway"
+    assert result.record_id, "Expected a record_id from live gateway"
+
+
+# ---------------------------------------------------------------------------
+# bedrock/vertex tool calls
+# ---------------------------------------------------------------------------
+
+_GET_WEATHER_TOOL = {
+    "type": "function",
+    "function": {
+        "name": "get_weather",
+        "description": "Get the current weather for a location",
+        "parameters": {
+            "type": "object",
+            "properties": {"location": {"type": "string", "description": "City name"}},
+            "required": ["location"],
+        },
+    },
+}
+
+
+@pytest.mark.parametrize(
+    "provider,model,plain_max_tokens",
+    [
+        ("bedrock", "us.anthropic.claude-haiku-4-5-20251001-v1:0", 10),
+        # gemini-3.8-flash spends part of its token budget on invisible
+        # "thinking" tokens before producing visible output; 10 is consumed
+        # entirely by thinking, leaving nothing for the actual reply.
+        ("vertex", "gemini-3.8-flash", 200),
+    ],
+)
+def test_live_bedrock_vertex_tool_calls(provider, model, plain_max_tokens):
+    """Exercises bedrock/vertex through execute_sync() itself, plain and with tools.
+
+    These previously failed on every request, tools or not, due to mvgc#633
+    (neither connector built its upstream request from the explicit action
+    API's params at all). Fixed and independently re-verified live; this
+    pins the fix against a regression.
+    """
+    client = _make_client()
+
+    plain = client.execute_sync(
+        provider=provider,
+        model=model,
+        messages=[{"role": "user", "content": "Reply with the single word: pong"}],
+        max_tokens=plain_max_tokens,
+    )
+    assert plain.content, "Expected non-empty content from live gateway"
+
+    with_tools = client.execute_sync(
+        provider=provider,
+        model=model,
+        messages=[{"role": "user", "content": "What is the weather in Boston?"}],
+        max_tokens=200,
+        tools=[_GET_WEATHER_TOOL],
+    )
+    assert len(with_tools.tool_calls) == 1
+    assert with_tools.tool_calls[0].name == "get_weather"
+
+
+# ---------------------------------------------------------------------------
+# Anthropic tool-definition translation
+# ---------------------------------------------------------------------------
+
+
+def test_live_anthropic_openai_shaped_tools_translated():
+    """Anthropic's real API rejects OpenAI-shaped tools outright with a 400.
+
+    This pins the fix (_translate_anthropic_tools/_translate_anthropic_tool_choice)
+    against a real response: an OpenAI-shaped tool definition and a
+    tool_choice="required" both get translated into Anthropic's native
+    shape, and the model actually calls the tool.
+    """
+    client = _make_client()
+    result = client.execute_sync(
+        provider="anthropic",
+        model=_MODEL,
+        messages=[{"role": "user", "content": "What is the weather in Boston?"}],
+        max_tokens=200,
+        tools=[_GET_WEATHER_TOOL],
+        tool_choice="required",
+    )
+    assert len(result.tool_calls) == 1
+    assert result.tool_calls[0].name == "get_weather"
+
+
+# ---------------------------------------------------------------------------
+# Gemini tool_choice translation
+# ---------------------------------------------------------------------------
+
+
+def test_live_gemini_tool_choice_none_suppresses_tool_use():
+    """Gemini's real API rejects a top-level tool_choice field outright with
+    a 400. This pins the fix (_translate_gemini_tool_choice) against a real
+    response: tool_choice="none" is moved into toolConfig.functionCallingConfig
+    and genuinely suppresses tool use (unlike Anthropic's tool_choice="none",
+    which doesn't)."""
+    client = _make_client()
+    result = client.execute_sync(
+        provider="gemini",
+        model="gemini-3.8-flash",
+        messages=[{"role": "user", "content": "What is the weather in Boston?"}],
+        max_tokens=200,
+        tools=[_GET_WEATHER_TOOL],
+        tool_choice="none",
+    )
+    assert result.tool_calls == []
+    assert result.content
+
+
+def test_live_gemini_tool_choice_required_forces_tool_use():
+    client = _make_client()
+    result = client.execute_sync(
+        provider="gemini",
+        model="gemini-3.8-flash",
+        messages=[{"role": "user", "content": "What is the weather in Boston?"}],
+        max_tokens=200,
+        tools=[_GET_WEATHER_TOOL],
+        tool_choice="required",
+    )
+    assert len(result.tool_calls) == 1
+    assert result.tool_calls[0].name == "get_weather"
+
+
+# ---------------------------------------------------------------------------
 # Streaming
 # ---------------------------------------------------------------------------
 

@@ -7,6 +7,23 @@ Versioning follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+- One consistent way to use tool/function calling with every provider — OpenAI, Anthropic,
+  Gemini, Bedrock, Vertex, and Cohere all return the same normalized `tool_calls` list, so you
+  write your integration once instead of per provider.
+- Write your tool definitions once, in the standard OpenAI format, and use them with Anthropic
+  and Gemini too — no more hand-converting schemas per provider.
+
+### Fixed
+- Azure OpenAI requests work correctly again.
+- Cohere responses no longer come back empty.
+- Tool calling now works correctly for Gemini and Anthropic through the LangChain integration.
+- Fixed a Gemini error when combining tool calling with `tool_choice`.
+
+### Known Issues
+- Cohere tool calling isn't available yet in explicit mode — this depends on an upstream gateway
+  fix and will land in a future release. Plain-text Cohere requests are unaffected.
+
 ---
 
 ## [0.3.0] - 2026-08-19

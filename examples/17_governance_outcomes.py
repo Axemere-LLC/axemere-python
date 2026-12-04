@@ -60,8 +60,9 @@ def post_action(cfg: AiGatewayConfig, extra_fields: dict | None = None) -> tuple
     if extra_fields:
         payload.update(extra_fields)
 
+    headers = {"Authorization": f"Bearer {cfg.gateway_token}"} if cfg.gateway_token else {}
     with httpx.Client(timeout=30.0) as client:
-        resp = client.post(f"{cfg.gateway_url}/v1/actions:execute", json=payload)
+        resp = client.post(f"{cfg.gateway_url}/v1/actions:execute", json=payload, headers=headers)
         try:
             body = resp.json()
         except Exception:

@@ -2,7 +2,7 @@
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](../LICENSE)
 
-Twenty examples covering the gateway's core capabilities plus Python-ecosystem integrations. Each runs standalone against a local or managed gateway.
+Twenty-two examples covering the gateway's core capabilities plus Python-ecosystem integrations. Each runs standalone against a local or managed gateway.
 
 ## Setup
 
@@ -44,7 +44,7 @@ python run_all.py
 | 09 | `09_http_client.py` | Raw `httpx` calls to the proxy path with explicit `X-MVGC-*` headers; no SDK wrapper | OpenAI |
 | 10 | `10_gemini_sdk.py` | `google-generativeai` SDK pointed at the gateway's Gemini proxy path | Gemini |
 | 11 | `11_azure_openai_sdk.py` | `AzureOpenAI` from `axemere-gateway-openai`; sets `X-MVGC-Target-Host` from `AXEMERE_AZURE_ENDPOINT` | Azure OpenAI |
-| 12 | `12_llamaindex_sdk.py` | `AiGatewayLLM` from `axemere-gateway-llamaindex`; `complete()` and `chat()` | OpenAI |
+| 12 | `12_llamaindex_sdk.py` | LlamaIndex's `OpenAI` LLM pointed at the gateway via `openai_client=axemere.gateway.openai.OpenAI(...)`; `complete()` and `chat()` | OpenAI |
 | 13 | `13_instructor.py` | Instructor structured outputs using the gateway proxy as the OpenAI base URL | OpenAI, Anthropic |
 | 14 | `14_streaming.py` | `AiGatewayClient.execute(stream=True)` async generator; token-by-token output; metering event | OpenAI |
 | 15 | `15_cohere_sdk.py` | `cohere.Client` pointed at the gateway's Cohere proxy path; single chat and streaming | Cohere |
@@ -53,6 +53,8 @@ python run_all.py
 | 18 | `18_async.py` | `asyncio.gather()` fan-out across concurrent `AiGatewayClient` calls; LangChain `.astream()` | OpenAI |
 | 19 | `19_routing_modes.py` | Path-prefix routing; explicit `X-MVGC-Target-Host`; Azure SDK; `/proxy/azure_openai/` 400 demo | OpenAI, Azure |
 | 20 | `20_path_attribution.py` | Workload, project, account, customer, and label attribution; per-call override; proxy-URL path encoding | OpenAI, Anthropic |
+| 21 | `21_gemini_explicit.py` | `ChatAiGateway(provider="gemini")` explicit mode; `bind_tools()` tool calling | Gemini |
+| 22 | `22_openai_compat_providers.py` | Generic explicit + proxy mode pattern covering any openai_compat provider (deepseek, mistral, xai, etc.) | DeepSeek, Mistral |
 
 ## Environment variables
 

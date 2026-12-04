@@ -51,7 +51,7 @@ import openai as raw_openai
 from dotenv import load_dotenv
 
 from axemere.gateway import AiGatewayConfig, ai_gateway_headers
-from axemere.gateway.openai import AzureOpenAI, OpenAI
+from axemere.gateway.openai import AzureOpenAI
 
 
 # ---------------------------------------------------------------------------
@@ -72,19 +72,23 @@ def demo_path_prefix(cfg: AiGatewayConfig) -> None:
     only org_id and workload_id headers are needed — the path does the rest.
     """
     print("\n=== Mode 1: Path-prefix routing ===")
-    print("SDK base_url -> http://gateway/proxy/openai/  =>  api.openai.com")
+    print(f"SDK base_url -> {cfg.gateway_url}/proxy/openai/v1  =>  api.openai.com")
 
     # The OpenAI SDK appends /chat/completions (no /v1 prefix) to base_url,
     # so /v1 must be included in the base_url itself. The gateway parses labels
     # from the path and stops at the first non-label segment (v1), leaving
     # /v1/chat/completions as the upstream path forwarded to api.openai.com.
     # The Anthropic SDK includes /v1 in its endpoint paths so no /v1 is needed there.
+    # workload_id is optional — httpx rejects a None header value outright, so
+    # the header must be omitted entirely rather than sent empty when unset.
+    headers = {"X-MVGC-Workload-ID": cfg.workload_id} if cfg.workload_id else {}
     client = raw_openai.OpenAI(
         base_url=f"{cfg.gateway_url}/proxy/openai/v1",
-        api_key="any-value",  # real key is held by the gateway
-        default_headers={
-            "X-MVGC-Workload-ID": cfg.workload_id,
-        },
+        # The OpenAI SDK sends this as "Authorization: Bearer <api_key>", which
+        # the gateway treats as its own auth, not a provider credential — a
+        # placeholder here 401s. Must be the real gateway token.
+        api_key=cfg.gateway_token or "any-value",
+        default_headers=headers,
     )
 
     response = client.chat.completions.create(
@@ -184,7 +188,7 @@ def demo_azure(cfg: AiGatewayConfig) -> None:
     except Exception as exc:
         msg = str(exc)
         if "credential" in msg.lower() or "credential not found" in msg.lower():
-            print(f"Azure credential not configured in this gateway — skipping.")
+            print("Azure credential not configured in this gateway — skipping.")
             print("Add an Azure credential to the gateway to enable this section.")
             return
         raise

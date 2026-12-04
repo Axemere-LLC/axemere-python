@@ -14,7 +14,6 @@ Run:
 """
 
 import asyncio
-import json
 import sys
 import time
 
@@ -146,7 +145,8 @@ async def demo_concurrent_requests(cfg: AiGatewayConfig) -> None:
         "What is JCS canonicalization? Answer in one sentence.",
     ]
 
-    async with httpx.AsyncClient(timeout=60.0) as session:
+    headers = {"Authorization": f"Bearer {cfg.gateway_token}"} if cfg.gateway_token else {}
+    async with httpx.AsyncClient(timeout=60.0, headers=headers) as session:
         t0 = time.monotonic()
         results = await asyncio.gather(
             *[

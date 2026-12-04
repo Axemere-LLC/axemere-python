@@ -1,10 +1,16 @@
-"""Example 12: LlamaIndex SDK Integration
+"""Example 12: LlamaIndex Integration
 
 Demonstrates:
-- Using axemere.gateway.llamaindex.ChatAiGateway as a LlamaIndex CustomLLM
+- Pointing LlamaIndex's OpenAI LLM at the Axemere AI Gateway via openai_client=
 - Single completion via complete()
 - Multi-turn chat via chat()
 - Error handling for connectivity and policy errors
+
+No axemere.gateway.llamaindex wrapper exists (same situation as Cohere in
+example 15 — no dedicated wrapper, use the right existing tool instead).
+LlamaIndex's own OpenAI LLM class accepts a pre-built openai.OpenAI client via
+openai_client=, so axemere.gateway.openai.OpenAI (already a drop-in for that)
+is reused directly instead of building new gateway-routing infrastructure.
 
 Run:
     python 12_llamaindex_sdk.py
@@ -14,18 +20,19 @@ import sys
 
 from dotenv import load_dotenv
 from llama_index.core.base.llms.types import ChatMessage, MessageRole
+from llama_index.llms.openai import OpenAI as LlamaIndexOpenAI
 
-from axemere.gateway.llamaindex import ChatAiGateway
+from axemere.gateway.openai import OpenAI as AxemereOpenAI
 from axemere.gateway import AiGatewayConfig
 
 
-def demo_complete(llm: ChatAiGateway) -> None:
+def demo_complete(llm: LlamaIndexOpenAI) -> None:
     print("\n--- Single completion ---")
     response = llm.complete("What is 2 + 2? Answer in one sentence.")
     print(f"Response: {response.text}")
 
 
-def demo_chat(llm: ChatAiGateway) -> None:
+def demo_chat(llm: LlamaIndexOpenAI) -> None:
     print("\n--- Chat conversation ---")
     messages = [
         ChatMessage(role=MessageRole.USER, content="Name the three primary colors."),
@@ -52,7 +59,8 @@ def main() -> None:
     print(f"Gateway: {cfg.gateway_url}")
     print(f"Workload: {cfg.workload_id}  Project: {cfg.project_id}")
 
-    llm = ChatAiGateway(provider="openai", model="gpt-4o-mini", config=cfg)
+    gateway_client = AxemereOpenAI(config=cfg)
+    llm = LlamaIndexOpenAI(model="gpt-4o-mini", openai_client=gateway_client)
 
     try:
         demo_complete(llm)
