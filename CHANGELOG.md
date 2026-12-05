@@ -7,6 +7,14 @@ Versioning follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+- Cohere now fully supports tool calling — the upstream gateway fix landed, closing the gap called
+  out in the 0.4.0 Known Issues.
+
+---
+
+## [0.4.0] - 2026-12-04
+
 ### Added
 - One consistent way to use tool/function calling with every provider — OpenAI, Anthropic,
   Gemini, Bedrock, Vertex, and Cohere all return the same normalized `tool_calls` list, so you
@@ -88,7 +96,9 @@ Versioning follows [Semantic Versioning](https://semver.org/).
 - Support for 20+ providers via proxy mode: openai, anthropic, gemini, cohere, mistral, groq, deepseek, together, fireworks, perplexity, openrouter, xai, nvidia-nim, upstage, moonshot, minimax, zhipu, and more.
 - All five packages carry `py.typed` markers for full type-checker visibility.
 
-[Unreleased]: https://github.com/Axemere-LLC/axemere-python/compare/v0.2.1...HEAD
+[Unreleased]: https://github.com/Axemere-LLC/axemere-python/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/Axemere-LLC/axemere-python/compare/v0.3.0...v0.4.0
+[0.3.0]: https://github.com/Axemere-LLC/axemere-python/compare/v0.2.1...v0.3.0
 [0.2.1]: https://github.com/Axemere-LLC/axemere-python/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/Axemere-LLC/axemere-python/compare/v0.1.7...v0.2.0
 [0.1.7]: https://github.com/Axemere-LLC/axemere-python/compare/v0.1.6...v0.1.7

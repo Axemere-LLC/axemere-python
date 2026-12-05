@@ -170,6 +170,26 @@ def test_live_bedrock_vertex_tool_calls(provider, model, plain_max_tokens):
     assert with_tools.tool_calls[0].name == "get_weather"
 
 
+def test_live_cohere_tool_calls():
+    """Cohere's explicit-mode connector used to drop every param besides
+    model/messages/max_tokens, so tools/tool_choice never reached Cohere at
+    all (mvgc#624). Fixed server-side and independently re-verified live
+    against /v1/actions:execute (not proxy mode, which mvgc's own fix
+    verification used); this pins the fix against a regression.
+    """
+    client = _make_client()
+    result = client.execute_sync(
+        provider="cohere",
+        model="command-a-03-2025",
+        messages=[{"role": "user", "content": "What is the weather in Boston? You MUST call the get_weather function."}],
+        max_tokens=200,
+        tools=[_GET_WEATHER_TOOL],
+        tool_choice="required",
+    )
+    assert len(result.tool_calls) == 1
+    assert result.tool_calls[0].name == "get_weather"
+
+
 # ---------------------------------------------------------------------------
 # Anthropic tool-definition translation
 # ---------------------------------------------------------------------------
