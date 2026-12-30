@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+import json
 import os
 from dataclasses import dataclass, field
-from typing import Dict, Optional
+from typing import Any, Dict, Optional
 
 
 def _gateway_token_from_env() -> Optional[str]:
@@ -18,6 +19,33 @@ def _gateway_token_from_env() -> Optional[str]:
         or os.environ.get("AXEMERE_WORKLOAD_TOKEN")
         or None
     )
+
+
+def _labels_from_env() -> Dict[str, str]:
+    """Parses ``AXEMERE_LABELS`` (a JSON object) from the environment.
+
+    Raises ``ValueError`` on invalid JSON rather than silently defaulting to
+    an empty dict — matching both this file's own ``AXEMERE_TIMEOUT`` handling
+    (a bad value already raises via ``float()``) and the Go SDK's
+    ``AXEMERE_LABELS`` handling (``config.go``, returns an error). The Node
+    SDK silently falls back to ``{}`` instead (``config.ts``'s
+    ``parseLabelsEnv``) — a real, pre-existing inconsistency between the two,
+    not something this function is trying to reconcile.
+    """
+    raw = os.environ.get("AXEMERE_LABELS")
+    if not raw:
+        return {}
+    try:
+        parsed = json.loads(raw)
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"AXEMERE_LABELS is not valid JSON: {exc}") from exc
+    if not isinstance(parsed, dict):
+        raise ValueError("AXEMERE_LABELS must be a JSON object")
+
+    def _coerce(value: Any) -> str:
+        return value if isinstance(value, str) else json.dumps(value)
+
+    return {str(k): _coerce(v) for k, v in parsed.items()}
 
 
 @dataclass
@@ -65,7 +93,7 @@ class AiGatewayConfig:
     customer_id: Optional[str] = field(
         default_factory=lambda: os.environ.get("AXEMERE_CUSTOMER_ID")
     )
-    labels: Dict[str, str] = field(default_factory=dict)
+    labels: Dict[str, str] = field(default_factory=_labels_from_env)
     provider_api_key: Optional[str] = field(
         default_factory=lambda: os.environ.get("AXEMERE_PROVIDER_API_KEY")
     )
@@ -89,6 +117,7 @@ class AiGatewayConfig:
             AXEMERE_PROJECT_ID: Project ID for attribution.
             AXEMERE_ACCOUNT_ID: Account ID for attribution.
             AXEMERE_CUSTOMER_ID: Customer ID for attribution.
+            AXEMERE_LABELS: JSON object of attribution labels.
             AXEMERE_PROVIDER_API_KEY: Upstream provider API key.
             AXEMERE_TIMEOUT: Request timeout in seconds.
         """

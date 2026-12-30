@@ -67,6 +67,57 @@ def test_from_env_matches_bare_constructor():
 
 
 # ---------------------------------------------------------------------------
+# AiGatewayConfig.labels — AXEMERE_LABELS environment resolution
+# (axemere-sdks#29: this previously did nothing at all — labels could only
+# be set via the constructor kwarg, never the documented env var.)
+# ---------------------------------------------------------------------------
+
+
+def test_config_labels_default_to_empty_dict_when_env_absent():
+    with mock.patch.dict(os.environ, {}, clear=True):
+        cfg = AiGatewayConfig()
+    assert cfg.labels == {}
+
+
+def test_config_parses_axemere_labels_from_json():
+    env = {"AXEMERE_LABELS": json.dumps({"env": "prod", "team": "ml"})}
+    with mock.patch.dict(os.environ, env, clear=True):
+        cfg = AiGatewayConfig()
+    assert cfg.labels == {"env": "prod", "team": "ml"}
+
+
+def test_config_axemere_labels_invalid_json_raises():
+    # Unlike the Node SDK (which silently falls back to {}), this raises --
+    # matching the Go SDK and matching this file's own AXEMERE_TIMEOUT
+    # handling, which already raises on a bad value.
+    env = {"AXEMERE_LABELS": "not-json"}
+    with mock.patch.dict(os.environ, env, clear=True):
+        with pytest.raises(ValueError, match="AXEMERE_LABELS"):
+            AiGatewayConfig()
+
+
+def test_config_axemere_labels_rejects_non_object_json():
+    env = {"AXEMERE_LABELS": "[1, 2, 3]"}
+    with mock.patch.dict(os.environ, env, clear=True):
+        with pytest.raises(ValueError, match="AXEMERE_LABELS"):
+            AiGatewayConfig()
+
+
+def test_config_coerces_non_string_label_values():
+    env = {"AXEMERE_LABELS": json.dumps({"count": 42, "flag": True})}
+    with mock.patch.dict(os.environ, env, clear=True):
+        cfg = AiGatewayConfig()
+    assert cfg.labels == {"count": "42", "flag": "true"}
+
+
+def test_config_labels_constructor_kwarg_bypasses_env():
+    env = {"AXEMERE_LABELS": json.dumps({"from": "env"})}
+    with mock.patch.dict(os.environ, env, clear=True):
+        cfg = AiGatewayConfig(labels={"from": "kwarg"})
+    assert cfg.labels == {"from": "kwarg"}
+
+
+# ---------------------------------------------------------------------------
 # Header building
 # ---------------------------------------------------------------------------
 
@@ -97,10 +148,11 @@ def test_client_build_headers_includes_and_omits_auth():
 # ---------------------------------------------------------------------------
 
 
-def _response(status_code: int, payload: dict) -> httpx.Response:
+def _response(status_code: int, payload: dict, headers: dict | None = None) -> httpx.Response:
     return httpx.Response(
         status_code,
         json=payload,
+        headers=headers or {},
         request=httpx.Request("POST", "http://gw/v1/actions:execute"),
     )
 
@@ -163,6 +215,27 @@ def test_execute_sync_429_raises_quota_exceeded():
         with pytest.raises(QuotaExceededError) as exc_info:
             _call_execute_sync(client)
     assert exc_info.value.upgrade_url == "https://up"
+    assert exc_info.value.code == ""
+
+
+@pytest.mark.parametrize("code", ["no_subscription", "rate_limited"])
+def test_execute_sync_429_exposes_code(code):
+    # mvgc#815 follow-up (axemere-sdks#37): "code" distinguishes a
+    # subscription-state denial from an actual usage-based rate limit.
+    # Exact shape confirmed live against dev gateway/v0.79.111.
+    client = AiGatewayClient(AiGatewayConfig(gateway_url="http://gw", gateway_token="t"))
+    resp = _response(429, {
+        "error": "quota_exceeded",
+        "source": "axemere",
+        "org_id": "org_x",
+        "message": "Axemere quota for organization org_x: ...",
+        "upgrade_url": "https://up",
+        "code": code,
+    })
+    with _patch_async_client(resp):
+        with pytest.raises(QuotaExceededError) as exc_info:
+            _call_execute_sync(client)
+    assert exc_info.value.code == code
 
 
 def test_execute_sync_success_returns_content():
@@ -187,6 +260,61 @@ def test_execute_sync_success_returns_content():
         )
     assert result.content == "hello there"
     assert result.record_id == "rec_1"
+
+
+# ---------------------------------------------------------------------------
+# labels_dropped (X-MVGC-Labels-Dropped response header)
+# ---------------------------------------------------------------------------
+
+_LABELS_DROPPED_PAYLOAD = {
+    "decision": "allow",
+    "record_id": "rec_labels",
+    "result": {"status_code": 200, "body": {"model": "gpt-4o-mini", "choices": [{"message": {"content": "hi"}}]}},
+}
+
+
+def test_execute_sync_labels_dropped_absent_header_leaves_field_none():
+    client = AiGatewayClient(AiGatewayConfig(gateway_url="http://gw", gateway_token="t"))
+    resp = _response(200, _LABELS_DROPPED_PAYLOAD)
+    with _patch_async_client(resp):
+        result = client.execute_sync(
+            provider="openai", model="gpt-4o-mini", messages=[{"role": "user", "content": "hi"}],
+        )
+    assert result.labels_dropped is None
+
+
+def test_execute_sync_labels_dropped_well_formed_header(caplog):
+    client = AiGatewayClient(AiGatewayConfig(gateway_url="http://gw", gateway_token="t"))
+    resp = _response(
+        200, _LABELS_DROPPED_PAYLOAD,
+        headers={"X-MVGC-Labels-Dropped": "3; reasons=over_cap,invalid; keys=foo,bar,baz"},
+    )
+    with caplog.at_level("WARNING", logger="axemere.gateway"):
+        with _patch_async_client(resp):
+            result = client.execute_sync(
+                provider="openai", model="gpt-4o-mini", messages=[{"role": "user", "content": "hi"}],
+            )
+    assert result.labels_dropped is not None
+    assert result.labels_dropped.count == 3
+    assert result.labels_dropped.reasons == ["over_cap", "invalid"]
+    assert result.labels_dropped.keys == ["foo", "bar", "baz"]
+    assert any("dropped" in record.message for record in caplog.records)
+
+
+def test_execute_sync_labels_dropped_unparseable_count_defaults_to_zero():
+    client = AiGatewayClient(AiGatewayConfig(gateway_url="http://gw", gateway_token="t"))
+    resp = _response(
+        200, _LABELS_DROPPED_PAYLOAD,
+        headers={"X-MVGC-Labels-Dropped": "notanumber; reasons=invalid; keys=foo"},
+    )
+    with _patch_async_client(resp):
+        result = client.execute_sync(
+            provider="openai", model="gpt-4o-mini", messages=[{"role": "user", "content": "hi"}],
+        )
+    assert result.labels_dropped is not None
+    assert result.labels_dropped.count == 0
+    assert result.labels_dropped.reasons == ["invalid"]
+    assert result.labels_dropped.keys == ["foo"]
 
 
 def test_execute_sync_anthropic_concatenates_multiple_text_blocks():
@@ -782,12 +910,12 @@ _EXPECTED_ROUTES = {
     "qwen": ("dashscope-intl.aliyuncs.com", "/v1/chat/completions", "openai"),
     "moonshot": ("api.moonshot.ai", "/v1/chat/completions", "openai"),
     "minimax": ("api.minimax.io", "/v1/chat/completions", "openai"),
-    "bytedance": ("ark.cn-beijing.volces.com", "/api/v3/chat/completions", "openai"),
     "stepfun": ("api.stepfun.com", "/v1/chat/completions", "openai"),
     "zhipu": ("api.z.ai", "/api/paas/v4/chat/completions", "openai"),
     "bedrock": ("bedrock-runtime.us-east-1.amazonaws.com", "", "openai"),
-    "vertex": ("us-central1-aiplatform.googleapis.com", "", "openai"),
+    "vertex": ("aiplatform.googleapis.com", "", "openai"),
     "azure_openai": ("", "/openai/deployments/{model}/chat/completions?api-version=2024-12-01-preview", "openai"),
+    "custom": ("custom.proxy.mvgc.internal", "", "openai"),
 }
 
 
@@ -835,6 +963,48 @@ def test_build_payload_uses_correct_path_for_previously_broken_providers(provide
     expected_host, expected_path, _ = _EXPECTED_ROUTES[provider]
     assert payload["action"]["target_host"] == expected_host
     assert payload["action"]["target_path"] == expected_path
+
+
+def test_execute_sync_custom_provider_needs_no_target_host():
+    # Unlike azure_openai (host="", caller MUST pass target_host), "custom"
+    # has a placeholder host matching mvgc's own registry entry -- a call
+    # with no target_host override must still succeed, exactly like
+    # bedrock/vertex (axemere-sdks#41).
+    client = AiGatewayClient(AiGatewayConfig(gateway_url="http://gw", gateway_token="t"))
+    payload = {
+        "decision": "allow",
+        "record_id": "rec_custom",
+        "result": {
+            "status_code": 200,
+            "body": {"choices": [{"message": {"role": "assistant", "content": "hi"}}]},
+        },
+    }
+    resp = _response(200, payload)
+    captured: dict = {}
+
+    class _CapturingAsyncClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        async def post(self, *args, **kwargs):
+            captured["json"] = kwargs.get("json")
+            return resp
+
+    with mock.patch("axemere.gateway._client.httpx.AsyncClient", _CapturingAsyncClient):
+        result = client.execute_sync(
+            provider="custom",
+            model="whatever-the-byoc-endpoint-calls-it",
+            messages=[{"role": "user", "content": "hi"}],
+        )
+    assert result.content == "hi"
+    assert captured["json"]["action"]["target_host"] == "custom.proxy.mvgc.internal"
+    assert captured["json"]["action"]["target_path"] == ""
 
 
 def test_build_payload_raises_on_unknown_provider():
@@ -962,6 +1132,201 @@ def test_execute_sync_threads_project_id_override_into_payload():
     assert captured["json"]["attribution"]["project_id"] == "prj_call_override"
 
 
+# ---------------------------------------------------------------------------
+# Per-call workload_id / account_id / customer_id / labels overrides
+# (axemere-sdks#28: execute()/stream() previously accepted none of these,
+# unlike Go's ExecuteRequest and Node's execute({...}), which both support
+# per-call overrides for every one of them.)
+# ---------------------------------------------------------------------------
+
+
+def _build_payload_with(client, **overrides):
+    defaults = dict(
+        provider="openai",
+        model="gpt-4o-mini",
+        messages=[{"role": "user", "content": "hi"}],
+        max_tokens=256,
+        temperature=None,
+        system=None,
+        target_host=None,
+        extra_params={},
+    )
+    defaults.update(overrides)
+    return client._build_payload(**defaults)
+
+
+def test_build_payload_workload_id_override_and_fallback():
+    client = AiGatewayClient(
+        AiGatewayConfig(gateway_url="http://gw", gateway_token="t", workload_id="wl_config")
+    )
+    assert _build_payload_with(client)["workload_id"] == "wl_config"
+    assert _build_payload_with(client, workload_id="wl_override")["workload_id"] == "wl_override"
+
+
+def test_build_payload_account_id_override_and_fallback():
+    client = AiGatewayClient(
+        AiGatewayConfig(gateway_url="http://gw", gateway_token="t", account_id="acc_config")
+    )
+    assert _build_payload_with(client)["attribution"]["account_id"] == "acc_config"
+    assert (
+        _build_payload_with(client, account_id="acc_override")["attribution"]["account_id"]
+        == "acc_override"
+    )
+
+
+def test_build_payload_customer_id_override_and_fallback():
+    client = AiGatewayClient(
+        AiGatewayConfig(gateway_url="http://gw", gateway_token="t", customer_id="cust_config")
+    )
+    assert _build_payload_with(client)["attribution"]["customer_id"] == "cust_config"
+    assert (
+        _build_payload_with(client, customer_id="cust_override")["attribution"]["customer_id"]
+        == "cust_override"
+    )
+
+
+def test_build_payload_labels_merge_per_call_keys_win():
+    # Matches the Go SDK and the sdk-interface-contract spec: per-call labels
+    # are MERGED on top of config labels, not a full replace -- a config-only
+    # key must survive a per-call override that doesn't mention it, and a
+    # key present in both must take the per-call value.
+    client = AiGatewayClient(
+        AiGatewayConfig(
+            gateway_url="http://gw", gateway_token="t",
+            labels={"env": "prod", "team": "ml"},
+        )
+    )
+    payload = _build_payload_with(client, labels={"team": "platform", "run": "nightly"})
+    assert payload["attribution"]["labels"] == {
+        "env": "prod",       # config-only key survives
+        "team": "platform",  # per-call key wins on conflict
+        "run": "nightly",    # per-call-only key included
+    }
+
+
+def test_build_payload_labels_falls_back_to_config_when_omitted():
+    client = AiGatewayClient(
+        AiGatewayConfig(gateway_url="http://gw", gateway_token="t", labels={"env": "prod"})
+    )
+    assert _build_payload_with(client)["attribution"]["labels"] == {"env": "prod"}
+
+
+def test_execute_sync_threads_workload_account_customer_labels_into_payload():
+    """Regression test: all four per-call overrides must reach the request
+    payload, not just be silently accepted and ignored -- the exact failure
+    mode axemere-sdks#28 reported for labels/workload_id."""
+    client = AiGatewayClient(
+        AiGatewayConfig(
+            gateway_url="http://gw", gateway_token="t",
+            workload_id="wl_config", account_id="acc_config",
+            customer_id="cust_config", labels={"env": "prod"},
+        )
+    )
+    payload = {
+        "decision": "allow",
+        "record_id": "rec_1",
+        "result": {
+            "status_code": 200,
+            "body": {
+                "model": "gpt-4o-mini",
+                "choices": [{"message": {"role": "assistant", "content": "hi"}}],
+            },
+        },
+    }
+    resp = _response(200, payload)
+    captured: dict = {}
+
+    class _CapturingAsyncClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        async def post(self, *args, **kwargs):
+            captured["json"] = kwargs.get("json")
+            return resp
+
+    with mock.patch("axemere.gateway._client.httpx.AsyncClient", _CapturingAsyncClient):
+        client.execute_sync(
+            provider="openai",
+            model="gpt-4o-mini",
+            messages=[{"role": "user", "content": "hi"}],
+            workload_id="wl_call",
+            account_id="acc_call",
+            customer_id="cust_call",
+            labels={"run": "ci"},
+        )
+    sent = captured["json"]
+    assert sent["workload_id"] == "wl_call"
+    assert sent["attribution"]["account_id"] == "acc_call"
+    assert sent["attribution"]["customer_id"] == "cust_call"
+    assert sent["attribution"]["labels"] == {"env": "prod", "run": "ci"}
+
+
+def test_stream_sync_threads_workload_account_customer_labels_into_payload():
+    """Same regression as the execute_sync test above, for the streaming path."""
+    client = AiGatewayClient(
+        AiGatewayConfig(
+            gateway_url="http://gw", gateway_token="t",
+            workload_id="wl_config", account_id="acc_config",
+            customer_id="cust_config", labels={"env": "prod"},
+        )
+    )
+    sse = 'data: {"choices":[{"delta":{},"finish_reason":"stop"}]}\n\n'
+    captured: dict = {}
+
+    class _FakeStreamResponse:
+        status_code = 200
+        headers = httpx.Headers({})
+
+        async def aiter_lines(self):
+            for line in sse.splitlines():
+                yield line
+
+    class _FakeStreamCM:
+        def __init__(self, **kwargs):
+            captured["json"] = kwargs.get("json")
+
+        async def __aenter__(self):
+            return _FakeStreamResponse()
+
+        async def __aexit__(self, *args):
+            return False
+
+    class _FakeAsyncClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        def stream(self, *args, **kwargs):
+            return _FakeStreamCM(**kwargs)
+
+    with mock.patch("axemere.gateway._client.httpx.AsyncClient", _FakeAsyncClient):
+        client.stream_sync(
+            provider="openai",
+            model="gpt-4o-mini",
+            messages=[{"role": "user", "content": "hi"}],
+            workload_id="wl_call",
+            account_id="acc_call",
+            customer_id="cust_call",
+            labels={"run": "ci"},
+        )
+    sent = captured["json"]
+    assert sent["workload_id"] == "wl_call"
+    assert sent["attribution"]["account_id"] == "acc_call"
+    assert sent["attribution"]["customer_id"] == "cust_call"
+    assert sent["attribution"]["labels"] == {"env": "prod", "run": "ci"}
+
+
 def test_build_payload_sends_ai_infer_action_type():
     client = AiGatewayClient(AiGatewayConfig(gateway_url="http://gw", gateway_token="t"))
     payload = client._build_payload(
@@ -975,3 +1340,78 @@ def test_build_payload_sends_ai_infer_action_type():
         extra_params={},
     )
     assert payload["action"]["type"] == "ai.infer"
+
+
+# ---------------------------------------------------------------------------
+# stream_sync / labels_dropped on the final chunk
+# ---------------------------------------------------------------------------
+
+
+def _patch_async_client_stream(sse_text: str, headers: dict | None = None, status_code: int = 200):
+    """Patch httpx.AsyncClient so stream_sync reads *sse_text* without I/O."""
+
+    class _FakeStreamResponse:
+        def __init__(self):
+            self.status_code = status_code
+            self.headers = httpx.Headers(headers or {})
+
+        async def aiter_lines(self):
+            for line in sse_text.splitlines():
+                yield line
+
+        async def aread(self):
+            return sse_text.encode()
+
+    class _FakeStreamCM:
+        async def __aenter__(self):
+            return _FakeStreamResponse()
+
+        async def __aexit__(self, *args):
+            return False
+
+    class _FakeAsyncClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        def stream(self, *args, **kwargs):
+            return _FakeStreamCM()
+
+    return mock.patch("axemere.gateway._client.httpx.AsyncClient", _FakeAsyncClient)
+
+
+def test_stream_sync_labels_dropped_only_on_final_chunk():
+    sse = (
+        'data: {"choices":[{"delta":{"content":"Hi"},"finish_reason":null}]}\n\n'
+        'data: {"choices":[{"delta":{},"finish_reason":"stop"}]}\n\n'
+    )
+    client = AiGatewayClient(AiGatewayConfig(gateway_url="http://gw", gateway_token="t"))
+    with _patch_async_client_stream(sse, headers={"X-MVGC-Labels-Dropped": "2; reasons=over_cap; keys=foo,bar"}):
+        chunks = client.stream_sync(
+            provider="openai", model="gpt-4o-mini", messages=[{"role": "user", "content": "hi"}],
+        )
+
+    non_final = [c for c in chunks if not c.is_final]
+    final = [c for c in chunks if c.is_final]
+
+    assert all(c.labels_dropped is None for c in non_final)
+    assert len(final) == 1
+    assert final[0].labels_dropped is not None
+    assert final[0].labels_dropped.count == 2
+    assert final[0].labels_dropped.reasons == ["over_cap"]
+    assert final[0].labels_dropped.keys == ["foo", "bar"]
+
+
+def test_stream_sync_labels_dropped_absent_header_leaves_field_none():
+    sse = 'data: {"choices":[{"delta":{},"finish_reason":"stop"}]}\n\n'
+    client = AiGatewayClient(AiGatewayConfig(gateway_url="http://gw", gateway_token="t"))
+    with _patch_async_client_stream(sse):
+        chunks = client.stream_sync(
+            provider="openai", model="gpt-4o-mini", messages=[{"role": "user", "content": "hi"}],
+        )
+    assert chunks[-1].labels_dropped is None

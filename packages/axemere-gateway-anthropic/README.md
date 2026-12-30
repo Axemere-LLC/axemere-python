@@ -39,6 +39,25 @@ Streaming and async (`AsyncAnthropic`) are both supported.
 | `AXEMERE_GATEWAY_URL` | Gateway base URL, e.g. `http://localhost:7080` |
 | `AXEMERE_GATEWAY_TOKEN` | Bearer token issued by the gateway |
 
+## Labels
+
+This package routes through the gateway's proxy mode, which doesn't read response headers back —
+so if the gateway drops attribution labels (over the 100/call cap, or invalid), the
+`X-MVGC-Labels-Dropped` header isn't surfaced automatically here. Read it yourself via the
+Anthropic SDK's own raw-response escape hatch:
+
+```python
+raw = client.messages.with_raw_response.create(
+    model="claude-sonnet-4-6",
+    max_tokens=256,
+    messages=[{"role": "user", "content": "Hello"}],
+)
+print(raw.headers.get("X-MVGC-Labels-Dropped"))
+message = raw.parse()
+```
+
+If you need `labels_dropped` on every call without this, use `axemere-gateway`'s `AiGatewayClient` instead.
+
 ## Links
 
 - [Axemere AI Gateway](https://axemere.ai)

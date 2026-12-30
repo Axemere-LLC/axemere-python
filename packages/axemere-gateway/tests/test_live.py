@@ -26,12 +26,13 @@ _PROVIDER = "anthropic"
 _MODEL = "claude-haiku-4-5-20251001"
 
 
-def _make_client():
+def _make_client(labels=None):
     from axemere.gateway import AiGatewayClient, AiGatewayConfig
 
     cfg = AiGatewayConfig(
         gateway_url=_GATEWAY_URL,
         gateway_token=os.environ["AXEMERE_GATEWAY_TOKEN"],
+        labels=labels or {},
     )
     return AiGatewayClient(cfg)
 
@@ -289,6 +290,101 @@ def test_live_streaming():
     assert final_chunks, "Expected a final chunk marking end of stream"
     final = final_chunks[-1]
     assert final.metering is not None, "Expected metering data on final streaming chunk"
+
+
+# ---------------------------------------------------------------------------
+# labels_dropped (X-MVGC-Labels-Dropped) — both ingress paths
+#
+# Covers the Action API (execute_sync/stream_sync) and proxy mode (raw HTTP
+# via the gateway's header-based routing). over_cap is used as the canary for
+# "the gateway dropped something and reported it correctly" — the gateway
+# applies the identical cap/validation/reporting rule to invalid keys/values,
+# which the mocked unit tests already cover exhaustively; a second paid live
+# case here would duplicate that signal without adding confidence.
+# ---------------------------------------------------------------------------
+
+
+def test_live_labels_dropped_action_api_normal_call_has_no_drop():
+    """A normal label set must not trigger a drop on the Action API."""
+    client = _make_client(labels={"env": "sdk-live-test"})
+    result = client.execute_sync(
+        provider=_PROVIDER,
+        model=_MODEL,
+        messages=[{"role": "user", "content": "Reply with the single word: pong"}],
+        max_tokens=10,
+    )
+    assert result.content
+    assert result.labels_dropped is None
+
+
+def test_live_labels_dropped_action_api_over_cap():
+    """Sending 101 labels through execute_sync() must report exactly one over_cap drop."""
+    labels = {f"label_{i}": f"v{i}" for i in range(101)}
+    client = _make_client(labels=labels)
+    result = client.execute_sync(
+        provider=_PROVIDER,
+        model=_MODEL,
+        messages=[{"role": "user", "content": "Reply with the single word: pong"}],
+        max_tokens=10,
+    )
+    assert result.content, "The call must still succeed when labels are dropped"
+    assert result.labels_dropped is not None
+    assert result.labels_dropped.count == 1
+    assert result.labels_dropped.reasons == ["over_cap"]
+    assert len(result.labels_dropped.keys) == 1
+
+
+def test_live_labels_dropped_action_api_over_cap_streaming():
+    """The same over_cap drop must be reported on stream_sync()'s final chunk."""
+    labels = {f"label_{i}": f"v{i}" for i in range(101)}
+    client = _make_client(labels=labels)
+    chunks = client.stream_sync(
+        provider=_PROVIDER,
+        model=_MODEL,
+        messages=[{"role": "user", "content": "Reply with the single word: pong"}],
+        max_tokens=10,
+    )
+    non_final = [c for c in chunks if not c.is_final]
+    final = [c for c in chunks if c.is_final]
+    assert all(c.labels_dropped is None for c in non_final)
+    assert len(final) == 1
+    assert final[0].labels_dropped is not None
+    assert final[0].labels_dropped.count == 1
+    assert final[0].labels_dropped.reasons == ["over_cap"]
+
+
+def test_live_labels_dropped_proxy_mode_malformed_header():
+    """Proxy mode (header-based routing) must report malformed_header for invalid JSON.
+
+    Exercises the same header-based routing the wrapper packages use
+    (X-MVGC-Target-Host + X-MVGC-Labels), via a raw httpx call rather than a
+    sibling wrapper package — axemere-gateway has no runtime or test
+    dependency on axemere-gateway-anthropic, and shouldn't gain one just for
+    this test. ``ai_gateway_headers()`` is the same helper those wrappers use.
+    """
+    import httpx
+
+    from axemere.gateway import AiGatewayConfig, PLACEHOLDER_API_KEY, ai_gateway_headers
+
+    cfg = AiGatewayConfig(gateway_url=_GATEWAY_URL, gateway_token=os.environ["AXEMERE_GATEWAY_TOKEN"])
+    headers = ai_gateway_headers(cfg, target_host="api.anthropic.com")
+    headers["anthropic-version"] = "2023-06-01"
+    headers["x-api-key"] = PLACEHOLDER_API_KEY
+    headers["X-MVGC-Labels"] = "{not-valid-json"
+
+    resp = httpx.post(
+        f"{_GATEWAY_URL}/v1/messages",
+        headers=headers,
+        json={
+            "model": _MODEL,
+            "max_tokens": 10,
+            "messages": [{"role": "user", "content": "Reply with the single word: pong"}],
+        },
+        timeout=30.0,
+    )
+    assert resp.headers.get("X-MVGC-Labels-Dropped") == "0; reasons=malformed_header"
+    body = resp.json()
+    assert body["content"][0]["text"]
 
 
 # ---------------------------------------------------------------------------

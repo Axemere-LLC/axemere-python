@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import uuid
 from typing import Any, AsyncIterator, Dict, List, Optional, TypedDict
 
@@ -19,10 +20,68 @@ from axemere.gateway._errors import (
 from axemere.gateway._types import (
     CostBreakdownItem,
     ExecuteResponse,
+    LabelsDropped,
     Metering,
     StreamChunk,
     ToolCall,
 )
+
+_logger = logging.getLogger("axemere.gateway")
+
+# Response header the gateway sets when it drops one or more attribution
+# labels (over the per-call cap, invalid key/value, or an unparseable labels
+# header on the request).
+_LABELS_DROPPED_HEADER = "X-MVGC-Labels-Dropped"
+
+
+def _parse_labels_dropped_header(raw: Optional[str]) -> Optional[LabelsDropped]:
+    """Parses the X-MVGC-Labels-Dropped response header, formatted as
+    "<count>; reasons=<csv>; keys=<csv>" (keys only -- label values are never
+    included). Returns None when raw is empty (nothing was dropped).
+
+    Parsing is lenient: an unparseable count defaults to 0 rather than
+    discarding the whole header, since the gateway is the sole producer of
+    this format and a strict parser would only turn a minor server-side
+    formatting change into a client-side crash.
+    """
+    if not raw:
+        return None
+
+    dropped = LabelsDropped()
+    for i, part in enumerate(raw.split(";")):
+        part = part.strip()
+        if not part:
+            continue
+        if i == 0:
+            try:
+                dropped.count = int(part)
+            except ValueError:
+                dropped.count = 0
+            continue
+        key, sep, value = part.partition("=")
+        if not sep:
+            continue
+        items = [item.strip() for item in value.split(",") if item.strip()]
+        if key.strip() == "reasons":
+            dropped.reasons = items
+        elif key.strip() == "keys":
+            dropped.keys = items
+    return dropped
+
+
+def _log_labels_dropped(dropped: Optional[LabelsDropped]) -> None:
+    """Logs a warning when the gateway reports dropped labels, so a caller who
+    never reads ExecuteResponse.labels_dropped / StreamChunk.labels_dropped
+    still sees it surfaced somewhere.
+    """
+    if dropped is None:
+        return
+    _logger.warning(
+        "axemere gateway dropped %d attribution label(s): reasons=%s keys=%s",
+        dropped.count,
+        ",".join(dropped.reasons),
+        ",".join(dropped.keys),
+    )
 
 # ------------------------------------------------------------------
 # Provider routing table
@@ -41,8 +100,10 @@ from axemere.gateway._types import (
 #   "gemini"    - Google Gemini generateContent format.
 #
 # "path" may contain {model} as a placeholder, substituted at call time.
-# bedrock/vertex derive routing server-side from the credential and never
-# read target_path; their host exists only to satisfy gateway policy.
+# bedrock/vertex/custom derive routing server-side from the credential and
+# never read target_path; their host exists only to satisfy gateway policy
+# (custom's is a pure placeholder -- there's no real host to pick the way
+# bedrock/vertex can pick a representative region).
 # azure_openai has no static host - callers must supply target_host.
 # ------------------------------------------------------------------
 class ProviderRoute(TypedDict):
@@ -90,11 +151,6 @@ PROVIDER_ROUTES: Dict[str, ProviderRoute] = {
     },
     "moonshot": {"host": "api.moonshot.ai", "path": "/v1/chat/completions", "format": "openai"},
     "minimax": {"host": "api.minimax.io", "path": "/v1/chat/completions", "format": "openai"},
-    "bytedance": {
-        "host": "ark.cn-beijing.volces.com",
-        "path": "/api/v3/chat/completions",
-        "format": "openai",
-    },
     "stepfun": {"host": "api.stepfun.com", "path": "/v1/chat/completions", "format": "openai"},
     "zhipu": {"host": "api.z.ai", "path": "/api/paas/v4/chat/completions", "format": "openai"},
     "bedrock": {
@@ -102,8 +158,12 @@ PROVIDER_ROUTES: Dict[str, ProviderRoute] = {
         "path": "",
         "format": "openai",
     },
+    # The 5 regional hosts "vertex" used to carry were removed from the MVGC
+    # registry 2026-12-03 (mvgc#632): every one of them 404s for every Gemini
+    # generation. aiplatform.googleapis.com (no region prefix) is the only
+    # host that's ever actually live.
     "vertex": {
-        "host": "us-central1-aiplatform.googleapis.com",
+        "host": "aiplatform.googleapis.com",
         "path": "",
         "format": "openai",
     },
@@ -116,6 +176,19 @@ PROVIDER_ROUTES: Dict[str, ProviderRoute] = {
     "azure_openai": {
         "host": "",
         "path": "/openai/deployments/{model}/chat/completions?api-version=2024-12-01-preview",
+        "format": "openai",
+    },
+    # BYOC/catalog routing (mvgc's DynamicConnector). Like bedrock/vertex,
+    # the real destination is resolved server-side from the credential
+    # (connector_id "custom:<id>"), not from anything in this table --
+    # "host" is a pure placeholder (matching the registry's own
+    # Hosts[0], "custom.proxy.mvgc.internal") and "path" is never read.
+    # "format": "openai" is just the default body shape (plain messages
+    # pass-through); a caller whose custom endpoint needs something else
+    # can already override any field via **extra_params.
+    "custom": {
+        "host": "custom.proxy.mvgc.internal",
+        "path": "",
         "format": "openai",
     },
 }
@@ -297,6 +370,10 @@ class AiGatewayClient:
         system: Optional[str] = None,
         target_host: Optional[str] = None,
         project_id: Optional[str] = None,
+        workload_id: Optional[str] = None,
+        account_id: Optional[str] = None,
+        customer_id: Optional[str] = None,
+        labels: Optional[Dict[str, str]] = None,
         **extra_params: Any,
     ) -> ExecuteResponse:
         """Send a chat completion request through the gateway.
@@ -314,6 +391,15 @@ class AiGatewayClient:
             project_id: Per-call attribution project, overriding
                 ``config.project_id`` for this request only. Falls back to
                 ``config.project_id`` when omitted.
+            workload_id: Per-call attribution workload, overriding
+                ``config.workload_id`` for this request only.
+            account_id: Per-call attribution account, overriding
+                ``config.account_id`` for this request only.
+            customer_id: Per-call attribution customer, overriding
+                ``config.customer_id`` for this request only.
+            labels: Per-call attribution labels, merged on top of
+                ``config.labels`` for this request only -- per-call keys win
+                on conflict, but config-only keys are kept, not discarded.
             **extra_params: Additional parameters forwarded to the provider.
 
         Returns:
@@ -335,6 +421,10 @@ class AiGatewayClient:
             system=system,
             target_host=target_host,
             project_id=project_id,
+            workload_id=workload_id,
+            account_id=account_id,
+            customer_id=customer_id,
+            labels=labels,
             extra_params=extra_params,
         )
         headers = self._build_headers()
@@ -361,6 +451,10 @@ class AiGatewayClient:
         system: Optional[str] = None,
         target_host: Optional[str] = None,
         project_id: Optional[str] = None,
+        workload_id: Optional[str] = None,
+        account_id: Optional[str] = None,
+        customer_id: Optional[str] = None,
+        labels: Optional[Dict[str, str]] = None,
         **extra_params: Any,
     ) -> AsyncIterator[StreamChunk]:
         """Stream a chat completion from the gateway (SSE).
@@ -377,6 +471,10 @@ class AiGatewayClient:
             system=system,
             target_host=target_host,
             project_id=project_id,
+            workload_id=workload_id,
+            account_id=account_id,
+            customer_id=customer_id,
+            labels=labels,
             extra_params={**extra_params, "stream": True},
         )
         headers = self._build_headers()
@@ -384,6 +482,7 @@ class AiGatewayClient:
 
         metering: Optional[Metering] = None
         record_id: str = ""
+        labels_dropped: Optional[LabelsDropped] = None
 
         async with httpx.AsyncClient(timeout=float(self._config.timeout)) as client:
             async with client.stream("POST", url, json=payload, headers=headers) as resp:
@@ -394,13 +493,24 @@ class AiGatewayClient:
                         status_code=resp.status_code,
                         response_body=body,
                     )
+
+                # The dropped-labels header arrives with the initial response
+                # (it is not a per-event field), so it's parsed once here and
+                # attached only to the final chunk, matching how metering
+                # already works.
+                labels_dropped = _parse_labels_dropped_header(resp.headers.get(_LABELS_DROPPED_HEADER))
+                _log_labels_dropped(labels_dropped)
+
                 async for line in resp.aiter_lines():
                     line = line.strip()
                     if not line or not line.startswith("data:"):
                         continue
                     data = line[5:].strip()
                     if data == "[DONE]":
-                        yield StreamChunk(content="", is_final=True, record_id=record_id, metering=metering)
+                        yield StreamChunk(
+                            content="", is_final=True, record_id=record_id, metering=metering,
+                            labels_dropped=labels_dropped,
+                        )
                         return
                     try:
                         chunk = json.loads(data)
@@ -416,7 +526,10 @@ class AiGatewayClient:
 
                     # Anthropic end-of-stream signal
                     if chunk_type == "message_stop":
-                        yield StreamChunk(content="", is_final=True, record_id=record_id, metering=metering)
+                        yield StreamChunk(
+                            content="", is_final=True, record_id=record_id, metering=metering,
+                            labels_dropped=labels_dropped,
+                        )
                         return
 
                     # Anthropic streaming delta
@@ -439,11 +552,17 @@ class AiGatewayClient:
                             if content:
                                 yield StreamChunk(content=content)
                             if finish_reason and finish_reason != "null":
-                                yield StreamChunk(content="", is_final=True, record_id=record_id, metering=metering)
+                                yield StreamChunk(
+                                    content="", is_final=True, record_id=record_id, metering=metering,
+                                    labels_dropped=labels_dropped,
+                                )
                                 return
 
         # Stream closed without an explicit terminator
-        yield StreamChunk(content="", is_final=True, record_id=record_id, metering=metering)
+        yield StreamChunk(
+            content="", is_final=True, record_id=record_id, metering=metering,
+            labels_dropped=labels_dropped,
+        )
 
     def execute_sync(
         self,
@@ -456,6 +575,10 @@ class AiGatewayClient:
         system: Optional[str] = None,
         target_host: Optional[str] = None,
         project_id: Optional[str] = None,
+        workload_id: Optional[str] = None,
+        account_id: Optional[str] = None,
+        customer_id: Optional[str] = None,
+        labels: Optional[Dict[str, str]] = None,
         **extra_params: Any,
     ) -> ExecuteResponse:
         """Synchronous wrapper around :meth:`execute`.
@@ -472,7 +595,11 @@ class AiGatewayClient:
                 temperature=temperature,
                 system=system,
                 target_host=target_host,
-                project_id=project_id,
+                    project_id=project_id,
+                workload_id=workload_id,
+                account_id=account_id,
+                customer_id=customer_id,
+                labels=labels,
                 **extra_params,
             )
         )
@@ -488,6 +615,10 @@ class AiGatewayClient:
         system: Optional[str] = None,
         target_host: Optional[str] = None,
         project_id: Optional[str] = None,
+        workload_id: Optional[str] = None,
+        account_id: Optional[str] = None,
+        customer_id: Optional[str] = None,
+        labels: Optional[Dict[str, str]] = None,
         **extra_params: Any,
     ) -> AsyncIterator[StreamChunk]:
         """Stream a chat completion through the gateway.
@@ -512,6 +643,14 @@ class AiGatewayClient:
                 ``azure_openai``, which has no static host.
             project_id: Per-call attribution project, overriding
                 ``config.project_id`` for this request only.
+            workload_id: Per-call attribution workload, overriding
+                ``config.workload_id`` for this request only.
+            account_id: Per-call attribution account, overriding
+                ``config.account_id`` for this request only.
+            customer_id: Per-call attribution customer, overriding
+                ``config.customer_id`` for this request only.
+            labels: Per-call attribution labels, merged on top of
+                ``config.labels`` for this request only -- per-call keys win.
             **extra_params: Additional parameters forwarded to the provider.
 
         Returns:
@@ -530,6 +669,10 @@ class AiGatewayClient:
             system=system,
             target_host=target_host,
             project_id=project_id,
+            workload_id=workload_id,
+            account_id=account_id,
+            customer_id=customer_id,
+            labels=labels,
             **extra_params,
         )
 
@@ -544,6 +687,10 @@ class AiGatewayClient:
         system: Optional[str] = None,
         target_host: Optional[str] = None,
         project_id: Optional[str] = None,
+        workload_id: Optional[str] = None,
+        account_id: Optional[str] = None,
+        customer_id: Optional[str] = None,
+        labels: Optional[Dict[str, str]] = None,
         **extra_params: Any,
     ) -> List[StreamChunk]:
         """Synchronous wrapper around :meth:`stream`.
@@ -567,7 +714,11 @@ class AiGatewayClient:
                 temperature=temperature,
                 system=system,
                 target_host=target_host,
-                project_id=project_id,
+                    project_id=project_id,
+                workload_id=workload_id,
+                account_id=account_id,
+                customer_id=customer_id,
+                labels=labels,
                 **extra_params,
             )]
 
@@ -589,6 +740,10 @@ class AiGatewayClient:
         target_host: Optional[str],
         extra_params: Dict[str, Any],
         project_id: Optional[str] = None,
+        workload_id: Optional[str] = None,
+        account_id: Optional[str] = None,
+        customer_id: Optional[str] = None,
+        labels: Optional[Dict[str, str]] = None,
     ) -> Dict[str, Any]:
         route = PROVIDER_ROUTES.get(provider)
         if route is None:
@@ -651,12 +806,20 @@ class AiGatewayClient:
             params.update(extra_params)
 
         cfg = self._config
+
+        # Merge labels: config base, then per-call overrides -- matching the
+        # Go SDK and the sdk-interface-contract spec exactly (per-call keys
+        # win, config-only keys survive). Not a full replace: a caller
+        # passing one label per call shouldn't blow away every config-level
+        # label in the process.
+        merged_labels = {**cfg.labels, **(labels or {})}
+
         return {
             "schema": "mvgc.action_request.v2",
             "request_id": str(uuid.uuid4()),
             "org_id": "",
             "caller_id": "axemere-gateway-python",
-            "workload_id": cfg.workload_id or None,
+            "workload_id": workload_id or cfg.workload_id or None,
             "ingress_mode": "explicit_action_request",
             "action": {
                 "type": "ai.infer",
@@ -667,9 +830,9 @@ class AiGatewayClient:
             },
             "attribution": {
                 "project_id": project_id or cfg.project_id,
-                "customer_id": cfg.customer_id,
-                "account_id": cfg.account_id,
-                "labels": cfg.labels or {},
+                "customer_id": customer_id or cfg.customer_id,
+                "account_id": account_id or cfg.account_id,
+                "labels": merged_labels,
             },
         }
 
@@ -702,6 +865,7 @@ class AiGatewayClient:
             raise QuotaExceededError(
                 data.get("message", "Quota exceeded"),
                 upgrade_url=data.get("upgrade_url", ""),
+                code=data.get("code", ""),
             )
 
         if resp.status_code == 504:
@@ -734,6 +898,9 @@ class AiGatewayClient:
         if isinstance(body, dict):
             model = body.get("model", "")
 
+        labels_dropped = _parse_labels_dropped_header(resp.headers.get(_LABELS_DROPPED_HEADER))
+        _log_labels_dropped(labels_dropped)
+
         return ExecuteResponse(
             content=content,
             record_id=data.get("record_id", ""),
@@ -743,6 +910,7 @@ class AiGatewayClient:
             record_hash=data.get("record_hash", ""),
             provider_response=body if isinstance(body, dict) else None,
             tool_calls=tool_calls,
+            labels_dropped=labels_dropped,
         )
 
     @staticmethod

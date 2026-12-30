@@ -50,6 +50,18 @@ class ToolCall:
 
 
 @dataclass
+class LabelsDropped:
+    """Attribution labels the gateway dropped from a request, parsed from the
+    ``X-MVGC-Labels-Dropped`` response header. ``keys`` lists up to 10 of the
+    dropped label keys; it never includes label values.
+    """
+
+    count: int = 0
+    reasons: List[str] = field(default_factory=list)
+    keys: List[str] = field(default_factory=list)
+
+
+@dataclass
 class ExecuteResponse:
     """Response from a successful gateway execute call."""
 
@@ -61,6 +73,7 @@ class ExecuteResponse:
     record_hash: str = ""
     provider_response: Optional[Dict[str, Any]] = None
     tool_calls: List[ToolCall] = field(default_factory=list)
+    labels_dropped: Optional[LabelsDropped] = None
 
 
 @dataclass
@@ -71,3 +84,4 @@ class StreamChunk:
     is_final: bool = False
     record_id: str = ""
     metering: Optional[Metering] = None
+    labels_dropped: Optional[LabelsDropped] = None

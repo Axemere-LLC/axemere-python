@@ -30,6 +30,14 @@ print(response.text)
 | `AXEMERE_GATEWAY_URL` | Gateway base URL, e.g. `http://localhost:7080` |
 | `AXEMERE_GATEWAY_TOKEN` | Bearer token issued by the gateway |
 
+## Labels
+
+This package routes through the gateway's proxy mode, which doesn't read response headers back —
+so if the gateway drops attribution labels (over the 100/call cap, or invalid), the
+`X-MVGC-Labels-Dropped` header isn't surfaced automatically here. `google-genai` has no documented
+raw-response escape hatch at the time of writing; if you need `labels_dropped` on every call, use
+`axemere-gateway`'s `AiGatewayClient` instead.
+
 ## Links
 
 - [Axemere AI Gateway](https://axemere.ai)

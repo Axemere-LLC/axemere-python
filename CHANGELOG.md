@@ -7,6 +7,42 @@ Versioning follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed
+- Version synchronized with the Node and Go SDKs at `2.0.0` — all three support identical
+  functionality, and version numbers will be kept in sync going forward.
+- **BREAKING:** `AXEMERE_LABELS` is now actually read — `AiGatewayConfig()` previously ignored it
+  entirely, so labels set via that environment variable were silently never sent. Two behavior
+  changes for existing callers: labels that were silently dropped now actually reach the gateway,
+  and a malformed value that previously succeeded with empty labels now raises `ValueError`
+  instead.
+
+### Fixed
+- `vertex`'s host was the regional `us-central1-aiplatform.googleapis.com`, which the gateway
+  removed from its own registry (404s for every Gemini generation) — now the correct
+  `aiplatform.googleapis.com`.
+
+### Removed
+- `bytedance` was never actually added to the gateway's provider registry — every call to it was
+  routing to a provider the gateway doesn't recognize. Removed from the provider table.
+
+### Added
+- `execute()`, `execute_sync()`, `stream()`, and `stream_sync()` now accept per-call `workload_id`,
+  `account_id`, `customer_id`, and `labels`, overriding `AiGatewayConfig` for that request only —
+  matching the Go and Node SDKs. `labels` specifically merges on top of the config value rather
+  than replacing it; per-call keys win on conflict, but config-only keys are kept.
+- `custom` provider support (BYOC/catalog routing) — needs no `target_host`, matching
+  `bedrock`/`vertex`; the real destination is resolved server-side from the credential.
+- `QuotaExceededError.code` — `"no_subscription"` (the organization has no active subscription,
+  or a trial ran out of capacity) or `"rate_limited"` (an actual usage-based limit), when the
+  gateway sends one.
+- `ExecuteResponse.labels_dropped` and the final `StreamChunk.labels_dropped` now report when the
+  gateway drops attribution labels (over the per-call cap, or invalid), with a warning logged via
+  the standard `logging` module.
+
+---
+
+## [0.4.1] - 2026-12-05
+
 ### Fixed
 - Cohere now fully supports tool calling — the upstream gateway fix landed, closing the gap called
   out in the 0.4.0 Known Issues.
@@ -96,7 +132,8 @@ Versioning follows [Semantic Versioning](https://semver.org/).
 - Support for 20+ providers via proxy mode: openai, anthropic, gemini, cohere, mistral, groq, deepseek, together, fireworks, perplexity, openrouter, xai, nvidia-nim, upstage, moonshot, minimax, zhipu, and more.
 - All five packages carry `py.typed` markers for full type-checker visibility.
 
-[Unreleased]: https://github.com/Axemere-LLC/axemere-python/compare/v0.4.0...HEAD
+[Unreleased]: https://github.com/Axemere-LLC/axemere-python/compare/v0.4.1...HEAD
+[0.4.1]: https://github.com/Axemere-LLC/axemere-python/compare/v0.4.0...v0.4.1
 [0.4.0]: https://github.com/Axemere-LLC/axemere-python/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/Axemere-LLC/axemere-python/compare/v0.2.1...v0.3.0
 [0.2.1]: https://github.com/Axemere-LLC/axemere-python/compare/v0.2.0...v0.2.1

@@ -13,6 +13,7 @@ from axemere.gateway._errors import (
 from axemere.gateway._client import AiGatewayClient, PROVIDER_ROUTES, ProviderRoute
 from axemere.gateway._types import (
     ExecuteResponse,
+    LabelsDropped,
     Metering,
     StreamChunk,
     CostBreakdownItem,
@@ -34,6 +35,7 @@ __all__ = [
     "QuotaExceededError",
     "GatewayTimeoutError",
     "ExecuteResponse",
+    "LabelsDropped",
     "Metering",
     "StreamChunk",
     "CostBreakdownItem",
