@@ -34,6 +34,24 @@ _logger = logging.getLogger("axemere.gateway")
 _LABELS_DROPPED_HEADER = "X-MVGC-Labels-Dropped"
 
 
+def _extract_openai_format_text(content: Any) -> str:
+    """Extracts plain text from an OpenAI-format ``content`` field, which is
+    usually a string but can be a list of typed blocks for reasoning models
+    (e.g. mistral-large-latest sends ``{"type": "thinking", ...}`` alongside
+    ``{"type": "text", ...}``). Returns "" for anything else rather than the
+    raw value, so callers never get a non-string where a string is promised.
+    """
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        return "".join(
+            block.get("text", "")
+            for block in content
+            if isinstance(block, dict) and block.get("type") == "text"
+        )
+    return ""
+
+
 def _parse_labels_dropped_header(raw: Optional[str]) -> Optional[LabelsDropped]:
     """Parses the X-MVGC-Labels-Dropped response header, formatted as
     "<count>; reasons=<csv>; keys=<csv>" (keys only -- label values are never
@@ -547,7 +565,8 @@ class AiGatewayClient:
                         choice = choices[0] if choices else {}
                         if isinstance(choice, dict):
                             delta = choice.get("delta", {})
-                            content = delta.get("content", "") if isinstance(delta, dict) else ""
+                            raw_content = delta.get("content", "") if isinstance(delta, dict) else ""
+                            content = _extract_openai_format_text(raw_content)
                             finish_reason = choice.get("finish_reason")
                             if content:
                                 yield StreamChunk(content=content)
@@ -972,7 +991,7 @@ class AiGatewayClient:
             if not choices:
                 return ""
             msg = choices[0].get("message", {})
-            return msg.get("content") or ""
+            return _extract_openai_format_text(msg.get("content"))
 
     @staticmethod
     def _extract_tool_calls(body: Any, *, provider: str) -> List[ToolCall]:

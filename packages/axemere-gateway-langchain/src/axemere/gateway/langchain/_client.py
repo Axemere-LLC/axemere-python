@@ -21,7 +21,11 @@ from langchain_core.outputs import ChatGeneration, ChatGenerationChunk, ChatResu
 from pydantic import Field
 
 from axemere.gateway import AiGatewayConfig, PROVIDER_ROUTES
-from axemere.gateway._client import _translate_anthropic_tools, _translate_gemini_tools
+from axemere.gateway._client import (
+    _extract_openai_format_text,
+    _translate_anthropic_tools,
+    _translate_gemini_tools,
+)
 from axemere.gateway._errors import GatewayError, PolicyDeniedError
 
 # Provider routing (host/path/format per provider) lives in axemere.gateway
@@ -320,7 +324,7 @@ class ChatAiGateway(BaseChatModel):
             return AIMessage(content="")
 
         message = choices[0].get("message", {})
-        content = message.get("content") or ""
+        content = _extract_openai_format_text(message.get("content"))
         raw_tool_calls = message.get("tool_calls")
 
         if not raw_tool_calls:
@@ -515,7 +519,7 @@ class ChatAiGateway(BaseChatModel):
             choices = chunk.get("choices", [])
             if not choices:
                 return ""
-            return choices[0].get("delta", {}).get("content") or ""
+            return _extract_openai_format_text(choices[0].get("delta", {}).get("content"))
         if fmt == "anthropic":
             # Only content_block_delta with type text_delta carries text.
             if chunk.get("type") == "content_block_delta":

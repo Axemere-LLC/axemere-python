@@ -7,6 +7,18 @@ Versioning follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+- `axemere-gateway` and `axemere-gateway-langchain`: an OpenAI-format `message.content`/
+  `delta.content` that's a list of typed blocks (reasoning models, e.g. `mistral-large-latest`,
+  send `{"type": "thinking", ...}` alongside `{"type": "text", ...}`) was returned raw instead of
+  as text — silently dropping all visible output for both buffered and streaming calls, with no
+  error. Now extracts and concatenates only `{"type": "text", ...}` blocks, matching how the
+  `anthropic`/`cohere` branches already handled block-shaped content.
+
+---
+
+## [2.0.0] - 2026-12-30
+
 ### Changed
 - Version synchronized with the Node and Go SDKs at `2.0.0` — all three support identical
   functionality, and version numbers will be kept in sync going forward.
@@ -132,7 +144,8 @@ Versioning follows [Semantic Versioning](https://semver.org/).
 - Support for 20+ providers via proxy mode: openai, anthropic, gemini, cohere, mistral, groq, deepseek, together, fireworks, perplexity, openrouter, xai, nvidia-nim, upstage, moonshot, minimax, zhipu, and more.
 - All five packages carry `py.typed` markers for full type-checker visibility.
 
-[Unreleased]: https://github.com/Axemere-LLC/axemere-python/compare/v0.4.1...HEAD
+[Unreleased]: https://github.com/Axemere-LLC/axemere-python/compare/v2.0.0...HEAD
+[2.0.0]: https://github.com/Axemere-LLC/axemere-python/compare/v0.4.1...v2.0.0
 [0.4.1]: https://github.com/Axemere-LLC/axemere-python/compare/v0.4.0...v0.4.1
 [0.4.0]: https://github.com/Axemere-LLC/axemere-python/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/Axemere-LLC/axemere-python/compare/v0.2.1...v0.3.0

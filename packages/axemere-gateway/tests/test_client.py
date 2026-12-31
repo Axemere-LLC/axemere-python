@@ -347,6 +347,38 @@ def test_execute_sync_anthropic_concatenates_multiple_text_blocks():
     assert result.content == "ab"
 
 
+def test_execute_sync_openai_format_list_content_extracts_text_skips_thinking():
+    # axemere-sdks#56: reasoning models (e.g. mistral-large-latest) send
+    # message.content as a list of typed blocks instead of a plain string.
+    client = AiGatewayClient(AiGatewayConfig(gateway_url="http://gw", gateway_token="t"))
+    payload = {
+        "decision": "allow",
+        "record_id": "rec_mistral_1",
+        "result": {
+            "status_code": 200,
+            "body": {
+                "model": "mistral-large-latest",
+                "choices": [{
+                    "message": {
+                        "content": [
+                            {"type": "thinking", "thinking": [{"type": "text", "text": "reasoning..."}]},
+                            {"type": "text", "text": "Hello there!"},
+                        ],
+                    },
+                }],
+            },
+        },
+    }
+    resp = _response(200, payload)
+    with _patch_async_client(resp):
+        result = client.execute_sync(
+            provider="mistral",
+            model="mistral-large-latest",
+            messages=[{"role": "user", "content": "hi"}],
+        )
+    assert result.content == "Hello there!"
+
+
 def test_execute_sync_openai_tool_calls_pass_through():
     client = AiGatewayClient(AiGatewayConfig(gateway_url="http://gw", gateway_token="t"))
     payload = {
@@ -1405,6 +1437,27 @@ def test_stream_sync_labels_dropped_only_on_final_chunk():
     assert final[0].labels_dropped.count == 2
     assert final[0].labels_dropped.reasons == ["over_cap"]
     assert final[0].labels_dropped.keys == ["foo", "bar"]
+
+
+def test_stream_sync_openai_format_list_content_extracts_text_skips_thinking():
+    # axemere-sdks#56: reasoning models (e.g. mistral-large-latest) send
+    # delta.content as a list of typed blocks instead of a plain string.
+    sse = (
+        'data: {"choices":[{"delta":{"content":'
+        '[{"type":"thinking","thinking":[{"type":"text","text":"reasoning..."}]}]},'
+        '"finish_reason":null}]}\n\n'
+        'data: {"choices":[{"delta":{"content":'
+        '[{"type":"thinking","thinking":[]},{"type":"text","text":"Hello there!"}]},'
+        '"finish_reason":"stop"}]}\n\n'
+    )
+    client = AiGatewayClient(AiGatewayConfig(gateway_url="http://gw", gateway_token="t"))
+    with _patch_async_client_stream(sse):
+        chunks = client.stream_sync(
+            provider="mistral", model="mistral-large-latest", messages=[{"role": "user", "content": "hi"}],
+        )
+
+    text = "".join(c.content for c in chunks if not c.is_final)
+    assert text == "Hello there!"
 
 
 def test_stream_sync_labels_dropped_absent_header_leaves_field_none():
