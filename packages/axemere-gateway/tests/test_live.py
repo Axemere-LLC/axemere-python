@@ -25,6 +25,22 @@ _GATEWAY_URL = os.environ.get("AXEMERE_GATEWAY_URL", "https://us.gw.axemere.ai")
 _PROVIDER = "anthropic"
 _MODEL = "claude-haiku-4-5-20251001"
 
+# Substrings of a PolicyDeniedError reason that mean "this gateway test
+# account's environment doesn't have this provider set up" rather than a
+# real regression -- seen in practice: "credential not available: ..." (no
+# credential stored) and "no route configured for this target host" (no
+# route/connector wired up at all, distinct from a missing credential).
+_ENV_GAP_REASON_MARKERS = ("credential", "no route configured")
+
+
+def _skip_if_env_gap(exc, provider):
+    """Skips the current test if exc is an environment-configuration gap
+    (axemere-sdks#65), re-raises otherwise. exc must be a PolicyDeniedError."""
+    reason = exc.reason or ""
+    if any(marker in reason for marker in _ENV_GAP_REASON_MARKERS):
+        pytest.skip(f"no {provider} route/credential configured on this gateway test account: {exc}")
+    raise exc
+
 
 def _make_client(labels=None):
     from axemere.gateway import AiGatewayClient, AiGatewayConfig
@@ -100,16 +116,12 @@ def test_live_basic_completion_across_providers(provider, model, max_tokens, tar
             max_tokens=max_tokens,
         )
     except PolicyDeniedError as exc:
-        # This gateway test account only has a BYOK/OAuth credential
-        # configured for Anthropic; providers it has no credential for fail
-        # policy evaluation before the request ever reaches the upstream
-        # provider. That's an account-configuration gap, not a code
-        # regression — skip rather than fail. A real request/response
-        # shaping bug would surface as a different error (an upstream 4xx)
-        # once a credential is configured.
-        if "credential" in (exc.reason or ""):
-            pytest.skip(f"no {provider} credential configured on this gateway test account: {exc}")
-        raise
+        # This gateway test account may have no credential or no route at
+        # all for some providers; that's an account/environment-configuration
+        # gap, not a code regression — skip rather than fail. A real
+        # request/response shaping bug would surface as a different error
+        # (an upstream 4xx) once the provider is actually set up.
+        _skip_if_env_gap(exc, provider)
     assert result.content, "Expected non-empty content from live gateway"
     assert result.record_id, "Expected a record_id from live gateway"
 
@@ -150,14 +162,19 @@ def test_live_bedrock_vertex_tool_calls(provider, model, plain_max_tokens):
     API's params at all). Fixed and independently re-verified live; this
     pins the fix against a regression.
     """
+    from axemere.gateway import PolicyDeniedError
+
     client = _make_client()
 
-    plain = client.execute_sync(
-        provider=provider,
-        model=model,
-        messages=[{"role": "user", "content": "Reply with the single word: pong"}],
-        max_tokens=plain_max_tokens,
-    )
+    try:
+        plain = client.execute_sync(
+            provider=provider,
+            model=model,
+            messages=[{"role": "user", "content": "Reply with the single word: pong"}],
+            max_tokens=plain_max_tokens,
+        )
+    except PolicyDeniedError as exc:
+        _skip_if_env_gap(exc, provider)
     assert plain.content, "Expected non-empty content from live gateway"
 
     with_tools = client.execute_sync(
@@ -228,29 +245,39 @@ def test_live_gemini_tool_choice_none_suppresses_tool_use():
     response: tool_choice="none" is moved into toolConfig.functionCallingConfig
     and genuinely suppresses tool use (unlike Anthropic's tool_choice="none",
     which doesn't)."""
+    from axemere.gateway import PolicyDeniedError
+
     client = _make_client()
-    result = client.execute_sync(
-        provider="gemini",
-        model="gemini-3.8-flash",
-        messages=[{"role": "user", "content": "What is the weather in Boston?"}],
-        max_tokens=200,
-        tools=[_GET_WEATHER_TOOL],
-        tool_choice="none",
-    )
+    try:
+        result = client.execute_sync(
+            provider="gemini",
+            model="gemini-3.8-flash",
+            messages=[{"role": "user", "content": "What is the weather in Boston?"}],
+            max_tokens=200,
+            tools=[_GET_WEATHER_TOOL],
+            tool_choice="none",
+        )
+    except PolicyDeniedError as exc:
+        _skip_if_env_gap(exc, "gemini")
     assert result.tool_calls == []
     assert result.content
 
 
 def test_live_gemini_tool_choice_required_forces_tool_use():
+    from axemere.gateway import PolicyDeniedError
+
     client = _make_client()
-    result = client.execute_sync(
-        provider="gemini",
-        model="gemini-3.8-flash",
-        messages=[{"role": "user", "content": "What is the weather in Boston?"}],
-        max_tokens=200,
-        tools=[_GET_WEATHER_TOOL],
-        tool_choice="required",
-    )
+    try:
+        result = client.execute_sync(
+            provider="gemini",
+            model="gemini-3.8-flash",
+            messages=[{"role": "user", "content": "What is the weather in Boston?"}],
+            max_tokens=200,
+            tools=[_GET_WEATHER_TOOL],
+            tool_choice="required",
+        )
+    except PolicyDeniedError as exc:
+        _skip_if_env_gap(exc, "gemini")
     assert len(result.tool_calls) == 1
     assert result.tool_calls[0].name == "get_weather"
 

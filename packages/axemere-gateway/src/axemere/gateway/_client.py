@@ -505,12 +505,15 @@ class AiGatewayClient:
         async with httpx.AsyncClient(timeout=float(self._config.timeout)) as client:
             async with client.stream("POST", url, json=payload, headers=headers) as resp:
                 if resp.status_code >= 400:
-                    body = await resp.aread()
-                    raise GatewayError(
-                        f"Gateway returned HTTP {resp.status_code}",
-                        status_code=resp.status_code,
-                        response_body=body,
-                    )
+                    raw_body = await resp.aread()
+                    try:
+                        data = json.loads(raw_body)
+                    except Exception as exc:
+                        raise GatewayError(
+                            f"Invalid JSON from gateway (status={resp.status_code}): {exc}",
+                            status_code=resp.status_code,
+                        ) from exc
+                    self._raise_for_error_status(resp.status_code, data)
 
                 # The dropped-labels header arrives with the initial response
                 # (it is not a per-event field), so it's parsed once here and
@@ -862,6 +865,40 @@ class AiGatewayClient:
         return headers
 
     @staticmethod
+    def _raise_for_error_status(status_code: int, data: Dict[str, Any]) -> None:
+        """Raises the typed error matching status_code/data, or returns if
+        status_code is not an error. Shared by the buffered and streaming
+        paths (axemere-sdks#66) so both raise the same specific error for
+        the same condition, instead of streaming falling back to a generic
+        GatewayError for everything.
+        """
+        # Default to "allow" when the gateway omits a decision: an explicit
+        # policy denial always sets decision="deny" (or returns HTTP 403), so a
+        # missing field means a normal response, not a silent deny.
+        decision = data.get("decision", "allow")
+        if decision == "deny" or status_code == 403:
+            trace = data.get("decision_trace", {})
+            reason = trace.get("reason") or data.get("reason") or "Policy denied the request"
+            raise PolicyDeniedError(reason, reason=reason, trace=trace, record_id=data.get("record_id", ""))
+
+        if status_code == 429:
+            raise QuotaExceededError(
+                data.get("message", "Quota exceeded"),
+                upgrade_url=data.get("upgrade_url", ""),
+                code=data.get("code", ""),
+            )
+
+        if status_code == 504:
+            raise GatewayTimeoutError()
+
+        if status_code >= 400:
+            raise GatewayError(
+                f"Gateway returned HTTP {status_code}",
+                status_code=status_code,
+                response_body=data,
+            )
+
+    @staticmethod
     def _parse_response(resp: httpx.Response, *, provider: str) -> ExecuteResponse:
         try:
             data = resp.json()
@@ -871,31 +908,7 @@ class AiGatewayClient:
                 status_code=resp.status_code,
             ) from exc
 
-        # Default to "allow" when the gateway omits a decision: an explicit
-        # policy denial always sets decision="deny" (or returns HTTP 403), so a
-        # missing field means a normal response, not a silent deny.
-        decision = data.get("decision", "allow")
-        if decision == "deny" or resp.status_code == 403:
-            trace = data.get("decision_trace", {})
-            reason = trace.get("reason") or data.get("reason") or "Policy denied the request"
-            raise PolicyDeniedError(reason, reason=reason, trace=trace, record_id=data.get("record_id", ""))
-
-        if resp.status_code == 429:
-            raise QuotaExceededError(
-                data.get("message", "Quota exceeded"),
-                upgrade_url=data.get("upgrade_url", ""),
-                code=data.get("code", ""),
-            )
-
-        if resp.status_code == 504:
-            raise GatewayTimeoutError()
-
-        if resp.status_code >= 400:
-            raise GatewayError(
-                f"Gateway returned HTTP {resp.status_code}",
-                status_code=resp.status_code,
-                response_body=data,
-            )
+        AiGatewayClient._raise_for_error_status(resp.status_code, data)
 
         metering = AiGatewayClient._parse_metering(data.get("metering"))
         result_dto = data.get("result", {})

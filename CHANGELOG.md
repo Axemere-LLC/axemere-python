@@ -8,6 +8,17 @@ Versioning follows [Semantic Versioning](https://semver.org/).
 ## [Unreleased]
 
 ### Fixed
+- `stream()`/`stream_sync()` now raise the same typed `QuotaExceededError` (429) and
+  `PolicyDeniedError` (policy deny) the buffered `execute()`/`execute_sync()` already raise,
+  instead of a generic `GatewayError` for every 4xx. A caller catching `GatewayError` (the shared
+  base class) is unaffected; one catching `QuotaExceededError`/`PolicyDeniedError` specifically
+  around a streamed call previously never matched — it does now.
+
+---
+
+## [2.0.1] - 2026-12-31
+
+### Fixed
 - `axemere-gateway` and `axemere-gateway-langchain`: an OpenAI-format `message.content`/
   `delta.content` that's a list of typed blocks (reasoning models, e.g. `mistral-large-latest`,
   send `{"type": "thinking", ...}` alongside `{"type": "text", ...}`) was returned raw instead of
@@ -144,7 +155,8 @@ Versioning follows [Semantic Versioning](https://semver.org/).
 - Support for 20+ providers via proxy mode: openai, anthropic, gemini, cohere, mistral, groq, deepseek, together, fireworks, perplexity, openrouter, xai, nvidia-nim, upstage, moonshot, minimax, zhipu, and more.
 - All five packages carry `py.typed` markers for full type-checker visibility.
 
-[Unreleased]: https://github.com/Axemere-LLC/axemere-python/compare/v2.0.0...HEAD
+[Unreleased]: https://github.com/Axemere-LLC/axemere-python/compare/v2.0.1...HEAD
+[2.0.1]: https://github.com/Axemere-LLC/axemere-python/compare/v2.0.0...v2.0.1
 [2.0.0]: https://github.com/Axemere-LLC/axemere-python/compare/v0.4.1...v2.0.0
 [0.4.1]: https://github.com/Axemere-LLC/axemere-python/compare/v0.4.0...v0.4.1
 [0.4.0]: https://github.com/Axemere-LLC/axemere-python/compare/v0.3.0...v0.4.0

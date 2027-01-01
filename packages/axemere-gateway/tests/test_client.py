@@ -13,6 +13,7 @@ from axemere.gateway import (
     AiGatewayClient,
     AiGatewayConfig,
     GatewayError,
+    GatewayTimeoutError,
     PolicyDeniedError,
     QuotaExceededError,
     ai_gateway_headers,
@@ -1415,6 +1416,47 @@ def _patch_async_client_stream(sse_text: str, headers: dict | None = None, statu
             return _FakeStreamCM()
 
     return mock.patch("axemere.gateway._client.httpx.AsyncClient", _FakeAsyncClient)
+
+
+def test_stream_sync_429_raises_quota_exceeded():
+    # axemere-sdks#66: streaming used to fall back to a generic GatewayError
+    # for any 4xx, never the typed error the buffered path raises.
+    payload = json.dumps({
+        "error": "quota_exceeded",
+        "message": "Axemere quota for organization org_x: ...",
+        "upgrade_url": "https://up",
+        "code": "rate_limited",
+    })
+    client = AiGatewayClient(AiGatewayConfig(gateway_url="http://gw", gateway_token="t"))
+    with _patch_async_client_stream(payload, status_code=429):
+        with pytest.raises(QuotaExceededError) as exc_info:
+            client.stream_sync(provider="openai", model="gpt-4o-mini", messages=[{"role": "user", "content": "hi"}])
+    assert exc_info.value.upgrade_url == "https://up"
+    assert exc_info.value.code == "rate_limited"
+
+
+def test_stream_sync_403_raises_policy_denied():
+    payload = json.dumps({"decision": "deny", "reason": "budget exceeded", "record_id": "rec_1"})
+    client = AiGatewayClient(AiGatewayConfig(gateway_url="http://gw", gateway_token="t"))
+    with _patch_async_client_stream(payload, status_code=403):
+        with pytest.raises(PolicyDeniedError) as exc_info:
+            client.stream_sync(provider="openai", model="gpt-4o-mini", messages=[{"role": "user", "content": "hi"}])
+    assert exc_info.value.reason == "budget exceeded"
+
+
+def test_stream_sync_504_still_raises_gateway_timeout():
+    client = AiGatewayClient(AiGatewayConfig(gateway_url="http://gw", gateway_token="t"))
+    with _patch_async_client_stream("{}", status_code=504):
+        with pytest.raises(GatewayTimeoutError):
+            client.stream_sync(provider="openai", model="gpt-4o-mini", messages=[{"role": "user", "content": "hi"}])
+
+
+def test_stream_sync_other_4xx_still_raises_generic_gateway_error():
+    client = AiGatewayClient(AiGatewayConfig(gateway_url="http://gw", gateway_token="t"))
+    with _patch_async_client_stream("{}", status_code=418):
+        with pytest.raises(GatewayError) as exc_info:
+            client.stream_sync(provider="openai", model="gpt-4o-mini", messages=[{"role": "user", "content": "hi"}])
+    assert not isinstance(exc_info.value, (QuotaExceededError, PolicyDeniedError))
 
 
 def test_stream_sync_labels_dropped_only_on_final_chunk():
