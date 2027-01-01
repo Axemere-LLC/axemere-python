@@ -8,6 +8,18 @@ Versioning follows [Semantic Versioning](https://semver.org/).
 ## [Unreleased]
 
 ### Fixed
+- `axemere-gateway-langchain`'s `ChatAiGateway` now raises `QuotaExceededError` for the gateway's
+  own HTTP 429, in both `_generate()` and `_stream()`, matching `PolicyDeniedError`'s existing
+  correct behavior there. `ChatAiGateway` has its own independent error-handling (doesn't delegate
+  to `AiGatewayClient`) and had never raised this specific type, in any version. A caller catching
+  `GatewayError` (the shared base class) is unaffected; one catching `QuotaExceededError`
+  specifically around a `ChatAiGateway` call previously never matched — it does now.
+
+---
+
+## [2.0.2] - 2027-01-01
+
+### Fixed
 - `stream()`/`stream_sync()` now raise the same typed `QuotaExceededError` (429) and
   `PolicyDeniedError` (policy deny) the buffered `execute()`/`execute_sync()` already raise,
   instead of a generic `GatewayError` for every 4xx. A caller catching `GatewayError` (the shared
@@ -155,7 +167,8 @@ Versioning follows [Semantic Versioning](https://semver.org/).
 - Support for 20+ providers via proxy mode: openai, anthropic, gemini, cohere, mistral, groq, deepseek, together, fireworks, perplexity, openrouter, xai, nvidia-nim, upstage, moonshot, minimax, zhipu, and more.
 - All five packages carry `py.typed` markers for full type-checker visibility.
 
-[Unreleased]: https://github.com/Axemere-LLC/axemere-python/compare/v2.0.1...HEAD
+[Unreleased]: https://github.com/Axemere-LLC/axemere-python/compare/v2.0.2...HEAD
+[2.0.2]: https://github.com/Axemere-LLC/axemere-python/compare/v2.0.1...v2.0.2
 [2.0.1]: https://github.com/Axemere-LLC/axemere-python/compare/v2.0.0...v2.0.1
 [2.0.0]: https://github.com/Axemere-LLC/axemere-python/compare/v0.4.1...v2.0.0
 [0.4.1]: https://github.com/Axemere-LLC/axemere-python/compare/v0.4.0...v0.4.1

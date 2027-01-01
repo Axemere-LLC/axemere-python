@@ -26,7 +26,7 @@ from axemere.gateway._client import (
     _translate_anthropic_tools,
     _translate_gemini_tools,
 )
-from axemere.gateway._errors import GatewayError, PolicyDeniedError
+from axemere.gateway._errors import GatewayError, PolicyDeniedError, QuotaExceededError
 
 # Provider routing (host/path/format per provider) lives in axemere.gateway
 # as the single source of truth, kept in sync with the MVGC gateway's
@@ -466,7 +466,11 @@ class ChatAiGateway(BaseChatModel):
             )
 
         if response.status_code == 429:
-            raise GatewayError("Request rate limited by gateway")
+            raise QuotaExceededError(
+                data.get("message", "Quota exceeded"),
+                upgrade_url=data.get("upgrade_url", ""),
+                code=data.get("code", ""),
+            )
 
         if response.status_code >= 400:
             raise GatewayError(
@@ -591,6 +595,12 @@ class ChatAiGateway(BaseChatModel):
                                 or f"Policy denied the request (HTTP {response.status_code}): {data}"
                             )
                             raise PolicyDeniedError(reason, reason=reason, trace=trace)
+                        if response.status_code == 429:
+                            raise QuotaExceededError(
+                                data.get("message", "Quota exceeded"),
+                                upgrade_url=data.get("upgrade_url", ""),
+                                code=data.get("code", ""),
+                            )
                         raise GatewayError(
                             f"Gateway returned HTTP {response.status_code}: {data}"
                         )

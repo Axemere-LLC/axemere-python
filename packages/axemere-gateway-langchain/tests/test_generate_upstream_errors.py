@@ -7,7 +7,7 @@ import pytest
 from langchain_core.messages import HumanMessage
 
 from axemere.gateway.langchain._client import ChatAiGateway
-from axemere.gateway._errors import GatewayError
+from axemere.gateway._errors import GatewayError, PolicyDeniedError, QuotaExceededError
 
 
 def _make_gateway_response(status_code: int, body: Any) -> MagicMock:
@@ -94,6 +94,40 @@ class TestUpstreamErrorSurfacing:
             with pytest.raises(GatewayError) as exc_info:
                 llm._generate(MESSAGES)
         assert "500" in str(exc_info.value)
+
+    def test_gateway_level_429_raises_quota_exceeded(self):
+        # axemere-sdks#72: ChatAiGateway has its own independent error
+        # handling (doesn't delegate to AiGatewayClient) and never raised
+        # QuotaExceededError for the gateway's own top-level 429 -- distinct
+        # from test_429_rate_limit_raises above, which is an *upstream
+        # provider's* 429 passed through the gateway's result.status_code.
+        llm = _make_chat_ai_gateway("openai")
+        payload = {
+            "error": "quota_exceeded",
+            "message": "Axemere quota for organization org_x: ...",
+            "upgrade_url": "https://up",
+            "code": "rate_limited",
+        }
+        resp = MagicMock()
+        resp.status_code = 429
+        resp.json.return_value = payload
+        with patch("httpx.Client.post", return_value=resp):
+            with pytest.raises(QuotaExceededError) as exc_info:
+                llm._generate(MESSAGES)
+        assert exc_info.value.upgrade_url == "https://up"
+        assert exc_info.value.code == "rate_limited"
+
+    def test_gateway_level_403_raises_policy_denied(self):
+        # Pins already-correct behavior that had no direct test in this package.
+        llm = _make_chat_ai_gateway("openai")
+        payload = {"decision": "deny", "reason": "budget exceeded"}
+        resp = MagicMock()
+        resp.status_code = 403
+        resp.json.return_value = payload
+        with patch("httpx.Client.post", return_value=resp):
+            with pytest.raises(PolicyDeniedError) as exc_info:
+                llm._generate(MESSAGES)
+        assert exc_info.value.reason == "budget exceeded"
 
     def test_200_upstream_does_not_raise(self):
         """A successful upstream response still parses normally."""
